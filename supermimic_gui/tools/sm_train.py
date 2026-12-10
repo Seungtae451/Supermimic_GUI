@@ -59,8 +59,10 @@ def main():
                "num_envs": getattr(self.env, "num_envs", None), "started": time.strftime("%Y-%m-%d %H:%M:%S")}
         (run_dir / "run_config.json").write_text(json.dumps(cfg, indent=2, default=str))
         orig_init(self, log_dir)
+        state["orig_log"] = wandb.log  # wandb.init rebinds wandb.log to the run's log; wrap that one
+        wandb.log = log
 
-    orig_log = wandb.log
+    state["orig_log"] = wandb.log
 
     def log(row, step=None, *args, **kwargs):
         if step is not None:
@@ -73,7 +75,7 @@ def main():
                 pass
         with open(metrics_path, "a") as f:
             f.write(json.dumps(clean) + "\n")
-        return orig_log(row, step, *args, **kwargs)
+        return state["orig_log"](row, step, *args, **kwargs)
 
     def save_snapshot(files, **_):
         if a.keep <= 0:

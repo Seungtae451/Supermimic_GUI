@@ -8,8 +8,9 @@
 #   PYPI_MIRROR=https://<mirror-host>/.../simple bash scripts/setup.sh
 # Optional, if the mirror or a TLS-inspecting proxy uses an internal CA that is not in the system store:
 #   SSL_CERT_FILE=/path/to/company-ca-bundle.pem
-# Optional, NVIDIA driver older than 580: TORCH_CUDA=cu126 (picked automatically) installs torch 2.14.1+cu126
-#   from https://download.pytorch.org/whl/cu126 or PYTORCH_INDEX=<mirror of download.pytorch.org/whl>.
+# NVIDIA driver older than 580 (e.g. 550 / CUDA 12.4): SUPERMIMIC_CUDA=cu12 is picked automatically. It installs CUDA 12 builds
+#   (torch 2.10.0 with its CUDA 12.8 runtime as pip wheels, warp-lang 1.19.0+cu12 from wheels/). The CUDA runtime
+#   lives only inside the .venv folders; the system CUDA and the driver are never touched. SUPERMIMIC_CUDA=cu13 forces the default.
 # Optional, if GitHub release downloads (uv's managed Python builds) are blocked:
 #   UV_PYTHON_INSTALL_MIRROR=<mirror of python-build-standalone releases>   (or install python3.12/3.13 yourself)
 #
@@ -49,11 +50,11 @@ say "GPU / driver"
 if command -v nvidia-smi >/dev/null; then
   nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
   drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1 | cut -d. -f1)"
-  if [ "${drv:-0}" -lt 580 ] && [ -z "${TORCH_CUDA:-}" ]; then
+  if [ "${drv:-0}" -lt 580 ] && [ -z "${SUPERMIMIC_CUDA:-}" ]; then
     echo "Driver $drv is older than 580, which the default PyTorch 2.15 and warp-lang (CUDA 13 builds) need."
-    echo "Using CUDA 12 builds instead: torch 2.14.1+cu126 and warp-lang 1.19.0+cu12 (TORCH_CUDA=cu126)."
-    echo "Simplest alternative: update the driver to >= 580, then re-run with TORCH_CUDA=default."
-    TORCH_CUDA=cu126
+    echo "Using CUDA 12 builds inside the venv instead (SUPERMIMIC_CUDA=cu12): torch 2.10.0 (CUDA 12.8) + warp-lang 1.19.0+cu12."
+    echo "System CUDA and driver are not changed."
+    SUPERMIMIC_CUDA=cu12
   fi
 else
   echo "WARNING: nvidia-smi not found. Install the NVIDIA driver (>= 545) before training."
@@ -81,14 +82,14 @@ git submodule update --init --recursive
 git -C soma-retargeter lfs pull
 
 say "Local warp-lang wheels (wheels/)"
-# CUDA 13 build (driver >= 580) by default; the CUDA 12 build (driver >= 525) with TORCH_CUDA=cu126.
+# CUDA 13 build (driver >= 580) by default; the CUDA 12 build (driver >= 525) with SUPERMIMIC_CUDA=cu12.
 for w in warp_lang-1.19.0-py3-none-manylinux_2_28_x86_64.whl warp_lang-1.19.0+cu12-py3-none-manylinux_2_28_x86_64.whl; do
   if [ ! -f "wheels/$w" ] || ! (cd wheels && grep -F "  $w" SHA256SUMS | sha256sum -c --quiet); then
     cat "wheels/$w".part* > "wheels/$w.tmp" && mv "wheels/$w.tmp" "wheels/$w"
   fi
 done
 (cd wheels && sha256sum -c SHA256SUMS) || die "wheels/ is incomplete. Run: git pull  (and check the .part files)"
-if [ "${TORCH_CUDA:-default}" = "cu126" ]; then
+if [ "${SUPERMIMIC_CUDA:-cu13}" = "cu12" ]; then
   WARP="$ROOT/wheels/warp_lang-1.19.0+cu12-py3-none-manylinux_2_28_x86_64.whl"
 else
   WARP="$ROOT/wheels/warp_lang-1.19.0-py3-none-manylinux_2_28_x86_64.whl"
@@ -102,17 +103,29 @@ echo "ok  $url"
 
 # make_env <project dir> <python version> <editable paths...>
 # Exact versions from the project's uv.lock (as constraints), warp-lang from the local wheel.
+# SUPERMIMIC_CUDA=cu12: torch is overridden to 2.10.0, the last PyPI release built for CUDA 12 (12.8, runs on driver >= 525);
+# its CUDA libraries (nvidia-*-cu12 wheels) install into this .venv only. mjlab declares torch >= 2.14, so this is
+# an override; SuperMimic G1 training and play were checked with it.
 make_env() {
   local dir="$1" py="$2"; shift 2
-  local cons edit=()
+  local cons ov edit=() extra=()
   for p in "$@"; do edit+=(-e "$p"); done
-  cons="$(mktemp)"
+  cons="$(mktemp)"; ov="$(mktemp)"
   (cd "$dir" && uv export --frozen --no-hashes --no-dev --no-emit-project --no-header) \
     | grep -vE '^(-e |warp-lang)' > "$cons"
-  (cd "$dir" && uv venv --allow-existing -p "$py" .venv \
-    && VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources -c "$cons" ${MIRROR:+--index-url "$MIRROR"} \
+  if [ "${SUPERMIMIC_CUDA:-cu13}" = "cu12" ] && grep -q '^torch==' "$cons"; then
+    grep -vE '^(torch==|triton==|nvidia-|cuda-)' "$cons" > "$cons.2" && mv "$cons.2" "$cons"
+    echo "torch==2.10.0" > "$ov"
+    extra=(--override "$ov")
+  fi
+  local flavor="${SUPERMIMIC_CUDA:-cu13}"
+  if [ -d "$dir/.venv" ] && [ "$(cat "$dir/.venv/.cuda_flavor" 2>/dev/null)" != "$flavor" ]; then
+    echo "Rebuilding $dir/.venv for $flavor"; rm -rf "$dir/.venv"
+  fi
+  (cd "$dir" && uv venv --allow-existing -p "$py" .venv && echo "$flavor" > .venv/.cuda_flavor \
+    && VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources -c "$cons" "${extra[@]}" ${MIRROR:+--index-url "$MIRROR"} \
          "$WARP" "${edit[@]}")
-  rm -f "$cons"
+  rm -f "$cons" "$ov"
 }
 
 say "SOMA Retargeter environment (Python 3.12, Newton/Warp)"
@@ -120,15 +133,6 @@ make_env soma-retargeter 3.12 .
 
 say "SuperMimic + mjlab environment (Python 3.13, PyTorch, MuJoCo-Warp)"
 make_env supermimic 3.13 ../mjlab_research .
-if [ "${TORCH_CUDA:-default}" = "cu126" ]; then
-  # mjlab's own cu126 option (mjlab_research/uv.lock): torch 2.14.1+cu126 from the PyTorch index
-  # (or PYTORCH_INDEX, a mirror of https://download.pytorch.org/whl). Its CUDA 12 libraries come from PyPI.
-  tidx="${PYTORCH_INDEX:-https://download.pytorch.org/whl}/cu126"
-  echo "Installing torch 2.14.1+cu126 from $tidx"
-  VIRTUAL_ENV="$ROOT/supermimic/.venv" uv pip install --no-sources --index-strategy unsafe-best-match \
-    --index-url "$tidx" --extra-index-url "${MIRROR:-https://pypi.org/simple}" "torch==2.14.1+cu126" \
-    || die "Could not download the CUDA 12.6 PyTorch from $tidx. Update the NVIDIA driver to >= 580 instead, or set PYTORCH_INDEX to a mirror."
-fi
 
 say "Folders"
 mkdir -p Data/human_soma_data Data/robot_data runs
@@ -145,6 +149,9 @@ from mjlab.tasks.registry import list_tasks
 print("torch", torch.__version__, "| CUDA available:", torch.cuda.is_available(),
       "|", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "no GPU")
 print("SuperMimic tasks:", [t for t in list_tasks() if t.startswith("SuperMimic")])
+import warp as wp
+wp.init()
+print("warp", wp.__version__, "| CUDA devices:", [str(d) for d in wp.get_cuda_devices()] or "none")
 PY
 soma-retargeter/.venv/bin/python -c "import newton, warp; print('newton', newton.__version__, '| warp', warp.__version__)"
 python3 supermimic_gui/supermimic_gui.py --selftest

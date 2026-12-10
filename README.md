@@ -35,7 +35,7 @@ Supermimic_GUI/
 
 ## 설치 (RTX 4090 PC, Linux)
 
-필요: NVIDIA 드라이버 580 이상 (고정된 PyTorch 2.15가 CUDA 13 빌드), `git`, `git-lfs`, 인터넷 (설치할 때만). CUDA Toolkit은 따로 필요 없습니다.
+필요: NVIDIA 드라이버 525 이상 (580 미만이면 자동으로 CUDA 12 빌드 사용, 아래 참고), `git`, `git-lfs`, 인터넷 (설치할 때만). CUDA Toolkit은 따로 필요 없습니다.
 
 ```bash
 sudo apt-get install -y git git-lfs
@@ -51,6 +51,11 @@ bash scripts/setup.sh
 - **warp-lang (NVIDIA 서버) 다운로드 실패**: 저장소의 `wheels/`에 들어 있습니다 (142 MB라 GitHub 제한 때문에 두 조각으로 나눠 둠).
   `setup.sh`가 합치고 SHA256을 lockfile과 같은 값인지 확인한 뒤 이 파일로 설치하므로, NVIDIA 서버에 접속하지 않습니다.
   나머지 패키지는 각 upstream `uv.lock`과 같은 버전으로 PyPI에서 받습니다.
+- **드라이버가 580 미만 (예: 550, CUDA 12.4)**: 기본 PyTorch 2.15와 warp-lang이 CUDA 13 빌드라 GPU를 못 찾습니다.
+  `setup.sh`가 이를 감지해 자동으로 CUDA 12 빌드를 씁니다 (`SUPERMIMIC_CUDA=cu12`): PyPI의 torch 2.10.0 (CUDA 12.8) +
+  `wheels/`의 warp-lang 1.19.0+cu12. **CUDA 런타임은 pip 패키지로 `.venv` 안에만 설치**되고 시스템 CUDA와 드라이버는 건드리지 않습니다.
+  mjlab은 torch 2.14 이상을 요구하지만 2.10으로 덮어쓰며, G1 학습·재생이 끝까지 도는 것을 확인했습니다 (CPU 시험).
+  드라이버를 580 이상으로 올리면 `SUPERMIMIC_CUDA=cu13 bash scripts/setup.sh`로 기본 빌드로 돌아갑니다.
 - **사내 PyPI 미러만 쓸 수 있는 경우**: `PYPI_MIRROR=https://<미러주소>/.../simple bash scripts/setup.sh`
 - **`invalid peer certificate`**: 스크립트는 OS 인증서 저장소를 사용합니다 (`UV_SYSTEM_CERTS=true`). 사내 루트 인증서가 시스템에 없으면
   `sudo cp <사내CA>.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates` 또는
