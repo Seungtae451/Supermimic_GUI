@@ -57,6 +57,9 @@ if [ -n "${PYTHONPATH:-}" ] || [ -n "${PYTHONHOME:-}" ]; then
 fi
 unset PIP_NO_BUILD_ISOLATION UV_NO_BUILD_ISOLATION
 BUILD_CONS="$ROOT/scripts/build-constraints.txt"
+# wheels/extra: small pure-Python wheels that some package indexes / company mirrors do not carry (e.g. tqdm 4.67.3,
+# which soma-retargeter pins exactly). Offered to uv next to the index with --find-links; same files as upstream PyPI.
+EXTRA_WHEELS="$ROOT/wheels/extra"
 
 say "GPU / driver"
 if command -v nvidia-smi >/dev/null; then
@@ -109,6 +112,9 @@ fi
 echo "warp-lang: $(basename "$WARP")"
 
 say "Package index check"
+# Settings that change which versions uv may pick (a company uv.toml or env can hide versions the lockfiles pin).
+env | grep -E '^(UV_(INDEX|DEFAULT_INDEX|INDEX_URL|EXTRA_INDEX_URL|EXCLUDE_NEWER|INDEX_STRATEGY|FIND_LINKS)|PIP_INDEX_URL|PIP_EXTRA_INDEX_URL)=' || true
+for f in "${XDG_CONFIG_HOME:-$HOME/.config}/uv/uv.toml" /etc/uv/uv.toml; do [ -f "$f" ] && { echo "uv config: $f"; sed 's/^/  /' "$f"; }; done
 url="${MIRROR:-https://pypi.org/simple/}"
 curl -sSfI --max-time 20 "$url" >/dev/null || curl -sSf --max-time 20 -o /dev/null "$url" || { tls_help "$url"; exit 1; }
 echo "ok  $url"
@@ -135,7 +141,7 @@ make_env() {
     echo "Rebuilding $dir/.venv for $flavor"; rm -rf "$dir/.venv"
   fi
   (cd "$dir" && uv venv --allow-existing -p "$py" .venv && echo "$flavor" > .venv/.cuda_flavor \
-    && VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources -c "$cons" -b "$BUILD_CONS" "${extra[@]}" ${MIRROR:+--index-url "$MIRROR"} \
+    && VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources -c "$cons" -b "$BUILD_CONS" --find-links "$EXTRA_WHEELS" "${extra[@]}" ${MIRROR:+--index-url "$MIRROR"} \
          "$WARP" "${edit[@]}")
   rm -f "$cons" "$ov"
 }
@@ -159,7 +165,7 @@ if [ "${SKIP_KIMODO:-0}" != "1" ]; then
   fi
   (cd kimodo && uv venv --allow-existing -p 3.12 .venv && echo "$kflavor" > .venv/.cuda_flavor \
     && SKIP_MOTION_CORRECTION_IN_SETUP=1 VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources \
-         -c "$ROOT/scripts/kimodo-constraints.txt" -b "$BUILD_CONS" ${MIRROR:+--index-url "$MIRROR"} \
+         -c "$ROOT/scripts/kimodo-constraints.txt" -b "$BUILD_CONS" --find-links "$EXTRA_WHEELS" ${MIRROR:+--index-url "$MIRROR"} \
          "$KTORCH" -e . "$ROOT/wheels/motion_correction-1.0.0-cp312-cp312-linux_x86_64.whl")
 fi
 

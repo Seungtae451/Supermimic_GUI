@@ -19,3 +19,5 @@ wheels/*.whl
 wheels/*.tmp
 # small wheels committed as-is (no .part split)
 !wheels/motion_correction-*.whl
+!wheels/extra/
+!wheels/extra/*.whl
