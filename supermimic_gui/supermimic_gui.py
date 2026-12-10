@@ -1,0 +1,769 @@
+#!/usr/bin/env python3
+"""SuperMimic Trainer GUI: SOMA human motion -> robot retargeting -> SuperMimic training -> simulation viewer.
+
+Run (from the repository root, after scripts/setup.sh):
+    python3 supermimic_gui/supermimic_gui.py            # opens http://127.0.0.1:7870/
+Only the Python standard library is needed for the GUI itself. The heavy work runs as subprocesses in the
+upstream projects' own uv environments:
+    soma-retargeter/   NVIDIA SOMA Retargeter       (BVH -> robot CSV)
+    supermimic/        HybridRobotics SuperMimic     (+ sibling mjlab_research/; training and play)
+Serves on 127.0.0.1 only.
+"""
+import argparse
+import ast
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+import webbrowser
+import zipfile
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+GUI_DIR = Path(__file__).resolve().parent
+ROOT = GUI_DIR.parent
+TOOLS = GUI_DIR / "tools"
+SOMA = ROOT / "soma-retargeter"
+SUPERMIMIC = ROOT / "supermimic"
+MJLAB = ROOT / "mjlab_research"
+HUMAN_DIR = ROOT / "Data" / "human_soma_data"
+ROBOT_DIR = ROOT / "Data" / "robot_data"
+RUNS = ROOT / "runs"
+PREVIEWS = RUNS / "previews"
+LOCK = threading.RLock()
+NAME_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\r")
+
+G1_JOINTS = [
+    "left_hip_pitch_joint", "left_hip_roll_joint", "left_hip_yaw_joint", "left_knee_joint",
+    "left_ankle_pitch_joint", "left_ankle_roll_joint", "right_hip_pitch_joint", "right_hip_roll_joint",
+    "right_hip_yaw_joint", "right_knee_joint", "right_ankle_pitch_joint", "right_ankle_roll_joint",
+    "waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint", "left_shoulder_pitch_joint",
+    "left_shoulder_roll_joint", "left_shoulder_yaw_joint", "left_elbow_joint", "left_wrist_roll_joint",
+    "left_wrist_pitch_joint", "left_wrist_yaw_joint", "right_shoulder_pitch_joint", "right_shoulder_roll_joint",
+    "right_shoulder_yaw_joint", "right_elbow_joint", "right_wrist_roll_joint", "right_wrist_pitch_joint",
+    "right_wrist_yaw_joint",
+]
+
+# One entry per robot. Adding a robot (e.g. RB-Y1) = a SOMA Retargeter target (manifest + configs, see
+# soma-retargeter/documentation/robot-configurator.md), a registered SuperMimic/mjlab task, its MJCF and joint order.
+ROBOTS = {
+    "unitree_g1": {
+        "label": "Unitree G1 (29 DoF)",
+        "soma_target": "unitree_g1",
+        "tasks": ["SuperMimic-GenCoord-G1", "SuperMimic-MaxCoord-G1"],
+        "xml": MJLAB / "src/mjlab/asset_zoo/robots/unitree_g1/xmls/g1.xml",
+        "joints": G1_JOINTS,
+        "plot": ["left_hip_pitch_joint", "left_knee_joint", "waist_yaw_joint", "left_shoulder_pitch_joint",
+                 "left_elbow_joint", "right_shoulder_pitch_joint", "right_elbow_joint"],
+    },
+}
+APP = {"port": 0, "gpu": None}
+
+
+def rel_ok(base, rel):
+    """Resolve base/rel and refuse anything that escapes base."""
+    path = (base / rel).resolve()
+    if path != base.resolve() and base.resolve() not in path.parents:
+        raise ValueError("Path outside the allowed folder.")
+    return path
+
+
+def robot_cfg(name):
+    if name not in ROBOTS:
+        raise ValueError(f"Unknown robot: {name}")
+    return ROBOTS[name]
+
+
+def robot_paths(robot):
+    base = ROBOT_DIR / robot
+    return base / "csv", base / "npz"
+
+
+def uv_bin():
+    return shutil.which("uv") or next((str(p) for p in (Path.home() / ".local/bin/uv", Path.home() / ".cargo/bin/uv")
+                                       if p.exists()), None)
+
+
+def uv_run(project, *args):
+    uv = uv_bin()
+    if not uv:
+        raise ValueError("uv not found. Run scripts/setup.sh first (it installs uv).")
+    return [uv, "run", "--project", str(project), "python", *map(str, args)]
+
+
+# ----------------------------------------------------------------------------- file info
+
+def bvh_info(path):
+    try:
+        with open(path, "rb") as f:
+            head = f.read(1 << 20)
+    except OSError:
+        return {}
+    if head.startswith(b"version https://git-lfs"):
+        return {"lfs": True}
+    frames = re.search(rb"Frames:\s*(\d+)", head)
+    dt = re.search(rb"Frame Time:\s*([0-9.eE+-]+)", head)
+    out = {}
+    if frames:
+        out["frames"] = int(frames.group(1))
+    if dt and float(dt.group(1)) > 0:
+        out["fps"] = round(1.0 / float(dt.group(1)), 3)
+        if frames:
+            out["duration"] = round(out["frames"] / out["fps"], 2)
+    return out
+
+
+def npy_header(zf, name):
+    with zf.open(name) as f:
+        magic = f.read(8)
+        if magic[:6] != b"\x93NUMPY":
+            raise ValueError("bad npy")
+        hlen = int.from_bytes(f.read(2 if magic[6] == 1 else 4), "little")
+        header = ast.literal_eval(f.read(hlen).decode("latin1"))
+        return header, f.read(16)
+
+
+def npz_info(path):
+    """Frame count / fps of an mjlab motion .npz using only the standard library."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            hdr, _ = npy_header(zf, "joint_pos.npy")
+            fhdr, raw = npy_header(zf, "fps.npy")
+            fps = None
+            if fhdr["descr"] in ("<f8", "<f4"):
+                import struct
+                fps = struct.unpack("<d" if fhdr["descr"] == "<f8" else "<f", raw[:8 if fhdr["descr"] == "<f8" else 4])[0]
+            frames = hdr["shape"][0]
+            return {"frames": frames, "fps": fps, "duration": round(frames / fps, 2) if fps else None,
+                    "dofs": hdr["shape"][1] if len(hdr["shape"]) > 1 else None}
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile, SyntaxError):
+        return {"error": "unreadable"}
+
+
+def list_bvh(robot):
+    csv_dir, npz_dir = robot_paths(robot)
+    out = []
+    for p in sorted(HUMAN_DIR.rglob("*.bvh")):
+        rel = p.relative_to(HUMAN_DIR).with_suffix("").as_posix()
+        info = bvh_info(p)
+        out.append({"rel": rel, **info, "csv": (csv_dir / f"{rel}.csv").exists(),
+                    "npz": (npz_dir / f"{rel}.npz").exists(),
+                    "preview": (PREVIEWS / robot / f"{rel}.mp4").exists()})
+    return out
+
+
+def list_motions(robot):
+    _, npz_dir = robot_paths(robot)
+    out = []
+    for p in sorted(npz_dir.rglob("*.npz")) if npz_dir.exists() else []:
+        rel = p.relative_to(npz_dir).with_suffix("").as_posix()
+        out.append({"rel": rel, "path": str(p), **npz_info(p),
+                    "preview": (PREVIEWS / robot / f"{rel}.mp4").exists()})
+    return out
+
+
+def csv_plot(robot, rel, max_points=600):
+    csv_dir, _ = robot_paths(robot)
+    path = rel_ok(csv_dir, f"{rel}.csv")
+    with open(path, encoding="utf-8") as f:
+        header = f.readline().strip().split(",")
+        rows = [line.split(",") for line in f if line.strip()]
+    if not rows:
+        raise ValueError("Empty CSV.")
+    step = max(1, len(rows) // max_points)
+    rows = rows[::step]
+    want = ["root_translateZ"] + [j for j in robot_cfg(robot)["plot"] if j in header]
+    series = {}
+    for name in want:
+        i = header.index(name)
+        series[name] = [round(float(r[i]) / (100.0 if name == "root_translateZ" else 1.0), 4) for r in rows]
+    return {"frames": len(rows) * step, "step": step, "series": series,
+            "units": {"root_translateZ": "m", "_": "deg"}}
+
+
+# ----------------------------------------------------------------------------- runs
+
+class MetricsCache:
+    def __init__(self):
+        self.files = {}
+
+    def rows(self, path):
+        st = path.stat()
+        ent = self.files.get(path)
+        if ent is None or st.st_size < ent["offset"]:
+            ent = self.files[path] = {"offset": 0, "rows": []}
+        if st.st_size > ent["offset"]:
+            with open(path, "rb") as f:
+                f.seek(ent["offset"])
+                chunk = f.read()
+            cut = chunk.rfind(b"\n") + 1
+            for line in chunk[:cut].splitlines():
+                try:
+                    ent["rows"].append(json.loads(line))
+                except ValueError:
+                    pass
+            ent["offset"] += cut
+        return ent["rows"]
+
+
+METRICS = MetricsCache()
+
+
+def run_info(d):
+    cfg = {}
+    try:
+        cfg = json.loads((d / "run_config.json").read_text())
+    except (OSError, ValueError):
+        pass
+    metrics = d / "metrics.jsonl"
+    last = {}
+    if metrics.exists():
+        rows = METRICS.rows(metrics)
+        last = rows[-1] if rows else {}
+    snaps = sorted(p.name for p in (d / "checkpoints").glob("iter_*") if (p / "actor.pt").exists()) \
+        if (d / "checkpoints").exists() else []
+    motion = cfg.get("motion_file")
+    n_motion = len(motion) if isinstance(motion, list) else (len(str(motion).split(",")) if motion else 0)
+    job = JOBS.get("train")
+    running = bool(job and job.running() and job.meta.get("run") == d.name)
+    return {"name": d.name, "task": cfg.get("task_id") or read_json(d / "gui_request.json").get("task"),
+            "robot": read_json(d / "gui_request.json").get("robot"),
+            "started": cfg.get("started"), "step": last.get("step"), "reward": last.get("Train/mean_reward"),
+            "has_ckpt": (d / "actor.pt").exists() and (d / "world_model.pt").exists(),
+            "snapshots": snaps, "motions": n_motion, "running": running,
+            "updated": max((p.stat().st_mtime for p in (d / "actor.pt", metrics) if p.exists()), default=None)}
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def list_runs():
+    if not RUNS.exists():
+        return []
+    dirs = [d for d in RUNS.iterdir() if d.is_dir() and d.name not in ("previews", "stage", "configs")]
+    return sorted((run_info(d) for d in dirs), key=lambda r: r["updated"] or 0, reverse=True)
+
+
+def run_metrics(name, max_points=1500):
+    path = rel_ok(RUNS, name) / "metrics.jsonl"
+    if not path.exists():
+        return {"keys": [], "rows": []}
+    rows = METRICS.rows(path)
+    keys = sorted({k for r in rows[-200:] for k in r if k not in ("step", "time")})
+    step = max(1, len(rows) // max_points)
+    return {"keys": keys, "rows": rows[::step] + ([rows[-1]] if rows and (len(rows) - 1) % step else []),
+            "count": len(rows)}
+
+
+# ----------------------------------------------------------------------------- jobs
+
+class Job:
+    """A sequence of subprocess steps with a shared, line-numbered log."""
+
+    def __init__(self, kind, steps, meta=None, log_file=None):
+        self.kind, self.steps, self.meta = kind, steps, meta or {}
+        self.lines = deque(maxlen=5000)
+        self.count = 0
+        self.state = "running"
+        self.step = 0
+        self.proc = None
+        self.stop_flag = False
+        self.started = time.time()
+        self.ended = None
+        self.log_file = log_file
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def running(self):
+        return self.state == "running"
+
+    def emit(self, text):
+        with LOCK:
+            for line in text.splitlines() or [""]:
+                line = ANSI.sub("", line)
+                self.count += 1
+                self.lines.append((self.count, line))
+                if self.log_file:
+                    try:
+                        with open(self.log_file, "a", encoding="utf-8") as f:
+                            f.write(line + "\n")
+                    except OSError:
+                        pass
+
+    def _run(self):
+        try:
+            for i, step in enumerate(self.steps):
+                if self.stop_flag:
+                    break
+                self.step = i
+                if callable(step.get("before")):
+                    step["before"]()
+                self.emit(f"$ {' '.join(shlex.quote(c) for c in step['cmd'])}")
+                env = {**os.environ, "PYTHONUNBUFFERED": "1", **step.get("env", {})}
+                self.proc = subprocess.Popen(step["cmd"], cwd=step.get("cwd", ROOT), env=env, stdout=subprocess.PIPE,
+                                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                             start_new_session=True)
+                buf = b""
+                while True:
+                    chunk = self.proc.stdout.read1(65536) if hasattr(self.proc.stdout, "read1") else self.proc.stdout.readline()
+                    if not chunk:
+                        break
+                    buf += chunk
+                    parts = re.split(rb"\n|\r(?!\n)", buf)
+                    buf = parts.pop()
+                    for part in parts:
+                        self.emit(part.decode("utf-8", "replace"))
+                if buf:
+                    self.emit(buf.decode("utf-8", "replace"))
+                code = self.proc.wait()
+                if self.stop_flag:
+                    break
+                if code != 0 and not step.get("allow_fail"):
+                    self.emit(f"[GUI] step failed with exit code {code}")
+                    self.state = "failed"
+                    return
+            self.state = "stopped" if self.stop_flag else "done"
+            self.emit(f"[GUI] {self.state}")
+        except Exception as exc:  # report, never kill the server
+            self.state = "failed"
+            self.emit(f"[GUI] {type(exc).__name__}: {exc}")
+        finally:
+            self.ended = time.time()
+
+    def stop(self):
+        self.stop_flag = True
+        proc = self.proc
+        if proc and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGINT)  # lets training / viewers shut down cleanly
+            except ProcessLookupError:
+                return
+
+            def hard_kill():
+                for sig, wait in ((signal.SIGTERM, 8), (signal.SIGKILL, 5)):
+                    try:
+                        proc.wait(timeout=wait)
+                        return
+                    except subprocess.TimeoutExpired:
+                        try:
+                            os.killpg(proc.pid, sig)
+                        except ProcessLookupError:
+                            return
+            threading.Thread(target=hard_kill, daemon=True).start()
+
+    def snapshot(self, since=0):
+        with LOCK:
+            lines = [l for n, l in self.lines if n > since]
+            return {"kind": self.kind, "state": self.state, "count": self.count, "lines": lines[-2000:],
+                    "meta": self.meta, "step": self.step, "steps": len(self.steps), "started": self.started,
+                    "ended": self.ended}
+
+
+JOBS = {}
+
+
+def start_job(kind, steps, meta=None, log_file=None):
+    with LOCK:
+        cur = JOBS.get(kind)
+        if cur and cur.running():
+            raise ValueError(f"A {kind} job is already running. Stop it first.")
+        JOBS[kind] = Job(kind, steps, meta, log_file)
+        return JOBS[kind].snapshot()
+
+
+def gpu_env():
+    return {"CUDA_VISIBLE_DEVICES": str(APP["gpu"])} if APP["gpu"] is not None else {}
+
+
+# ----------------------------------------------------------------------------- actions
+
+def act_retarget(req):
+    robot = req.get("robot", "unitree_g1")
+    cfg = robot_cfg(robot)
+    rels = [str(r) for r in req.get("rels") or []]
+    if not rels:
+        raise ValueError("Select at least one BVH file.")
+    for r in rels:
+        if not rel_ok(HUMAN_DIR, f"{r}.bvh").exists():
+            raise ValueError(f"Missing BVH: {r}")
+    if not (SOMA / "app" / "bvh_to_csv_converter.py").exists():
+        raise ValueError("soma-retargeter/ is empty. Run scripts/setup.sh (git submodule update --init).")
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    stage = RUNS / "stage" / f"retarget_{stamp}"
+    csv_dir, npz_dir = robot_paths(robot)
+    conf_path = RUNS / "configs" / f"retarget_{stamp}.json"
+
+    def prepare():
+        for r in rels:
+            dst = stage / f"{r}.bvh"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(rel_ok(HUMAN_DIR, f"{r}.bvh"), dst)
+        csv_dir.mkdir(parents=True, exist_ok=True)
+        conf_path.parent.mkdir(parents=True, exist_ok=True)
+        conf_path.write_text(json.dumps({
+            "import_folder": str(stage), "export_folder": str(csv_dir),
+            "batch_size": max(1, int(req.get("batch_size", 10))), "retargeter": "Newton",
+            "retarget_source": "soma", "retarget_target": cfg["soma_target"],
+            "retarget_source_facing_direction": "Mujoco",
+            "extra_robot_paths": [str(SOMA / "assets" / "robotics")]}, indent=2))
+
+    steps = [{"before": prepare, "cmd": uv_run(SOMA, SOMA / "app/bvh_to_csv_converter.py", "--config", conf_path),
+              "cwd": SOMA, "env": gpu_env()},
+             {"cmd": uv_run(SUPERMIMIC, TOOLS / "soma_csv_to_npz.py", "--csv-dir", csv_dir, "--out-dir", npz_dir,
+                            "--bvh-dir", HUMAN_DIR, "--input-fps", float(req.get("input_fps", 120)),
+                            "--output-fps", float(req.get("output_fps", 50)),
+                            "--joint-names-json", json.dumps(cfg["joints"]), "--only", *rels)}]
+    for r in rels[: max(0, int(req.get("previews", 0)))]:
+        steps.append(preview_step(robot, r, allow_fail=True))
+    steps.append({"cmd": ["rm", "-rf", str(stage)], "allow_fail": True})
+    return start_job("retarget", steps, {"robot": robot, "rels": rels})
+
+
+def act_convert(req):
+    robot = req.get("robot", "unitree_g1")
+    cfg = robot_cfg(robot)
+    csv_dir, npz_dir = robot_paths(robot)
+    args = [TOOLS / "soma_csv_to_npz.py", "--csv-dir", csv_dir, "--out-dir", npz_dir, "--bvh-dir", HUMAN_DIR,
+            "--input-fps", float(req.get("input_fps", 120)), "--output-fps", float(req.get("output_fps", 50)),
+            "--joint-names-json", json.dumps(cfg["joints"])]
+    if req.get("rels"):
+        args += ["--only", *map(str, req["rels"])]
+    return start_job("retarget", [{"cmd": uv_run(SUPERMIMIC, *args)}], {"robot": robot})
+
+
+def preview_step(robot, rel, allow_fail=False):
+    cfg = robot_cfg(robot)
+    _, npz_dir = robot_paths(robot)
+    npz = rel_ok(npz_dir, f"{rel}.npz")
+    out = rel_ok(PREVIEWS / robot, f"{rel}.mp4")
+    return {"cmd": uv_run(SUPERMIMIC, TOOLS / "motion_preview.py", "--xml", cfg["xml"], "--npz", npz, "--out", out),
+            "allow_fail": allow_fail}
+
+
+def act_preview(req):
+    robot = req.get("robot", "unitree_g1")
+    rels = [str(r) for r in req.get("rels") or []]
+    if not rels:
+        raise ValueError("Select a motion first.")
+    _, npz_dir = robot_paths(robot)
+    missing = [r for r in rels if not rel_ok(npz_dir, f"{r}.npz").exists()]
+    if missing:
+        raise ValueError(f"Retarget first, no robot motion for: {', '.join(missing[:3])}")
+    return start_job("retarget", [preview_step(robot, r, allow_fail=True) for r in rels], {"robot": robot})
+
+
+def act_soma_viewer(req):
+    robot = robot_cfg(req.get("robot", "unitree_g1"))
+    conf = RUNS / "configs" / "soma_viewer.json"
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text(json.dumps({
+        "import_folder": str(HUMAN_DIR), "export_folder": str(ROBOT_DIR / req.get("robot", "unitree_g1") / "csv"),
+        "batch_size": 10, "retargeter": "Newton", "retarget_source": "soma",
+        "retarget_target": robot["soma_target"], "retarget_source_facing_direction": "Mujoco",
+        "extra_robot_paths": [str(SOMA / "assets" / "robotics")]}, indent=2))
+    return start_job("soma_viewer", [{"cmd": uv_run(SOMA, SOMA / "app/bvh_to_csv_converter.py", "--config", conf,
+                                                    "--viewer", "gl"), "cwd": SOMA, "env": gpu_env()}])
+
+
+def act_import_samples(req):
+    src = SOMA / "assets" / "motions" / "bvh"
+    files = sorted(src.glob("*.bvh")) if src.exists() else []
+    real = [f for f in files if not bvh_info(f).get("lfs")]
+    if not files:
+        raise ValueError("No sample BVHs: soma-retargeter/ is not checked out. Run scripts/setup.sh.")
+    if not real:
+        raise ValueError("Sample BVHs are Git LFS pointers. Run: git -C soma-retargeter lfs pull")
+    dst = HUMAN_DIR / "soma_samples"
+    dst.mkdir(parents=True, exist_ok=True)
+    for f in real:
+        if not (dst / f.name).exists():
+            shutil.copy2(f, dst / f.name)
+    return {"copied": len(real), "folder": str(dst.relative_to(ROOT))}
+
+
+def act_train(req):
+    robot = req.get("robot", "unitree_g1")
+    cfg = robot_cfg(robot)
+    task = req.get("task") or cfg["tasks"][0]
+    if task not in cfg["tasks"]:
+        raise ValueError("Unknown task for this robot.")
+    name = (req.get("name") or "").strip() or f"{robot}_{time.strftime('%Y%m%d_%H%M%S')}"
+    if not NAME_OK.match(name) or name in ("previews", "stage", "configs"):
+        raise ValueError("Run name: letters, digits, _ . - only.")
+    run_dir = RUNS / name
+    if (run_dir / "metrics.jsonl").exists() and not req.get("overwrite"):
+        raise ValueError(f"Run '{name}' already exists. Pick another name.")
+    _, npz_dir = robot_paths(robot)
+    rels = [str(r) for r in req.get("rels") or []]
+    files = [rel_ok(npz_dir, f"{r}.npz") for r in rels] if rels else sorted(npz_dir.rglob("*.npz"))
+    files = [f for f in files if f.exists()]
+    if not files:
+        raise ValueError("No robot motions. Retarget some SOMA data first (step 1).")
+    num_envs, iters = int(req.get("num_envs", 4096)), int(req.get("max_iterations", 20000))
+    save = int(req.get("save_interval", 1000))
+    if num_envs < 1 or iters < 1 or save < 1:
+        raise ValueError("Numbers must be positive.")
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "gui_request.json").write_text(json.dumps({**req, "robot": robot, "task": task, "name": name,
+                                                          "motion_files": [str(f) for f in files]}, indent=2))
+    args = [TOOLS / "sm_train.py", "--run-dir", run_dir, "--keep", int(req.get("keep", 5)), "--", task,
+            "--motion-file", ",".join(str(f) for f in files) if len(files) > 1 else str(files[0]),
+            "--num-envs", num_envs, "--runner.run-name", name, "--runner.max-iterations", iters,
+            "--runner.save-interval", save]
+    args += shlex.split(req.get("extra") or "")
+    return start_job("train", [{"cmd": uv_run(SUPERMIMIC, *args), "cwd": SUPERMIMIC, "env": gpu_env()}],
+                     {"run": name, "robot": robot, "task": task, "motions": len(files)},
+                     log_file=run_dir / "stdout.log")
+
+
+def act_play(req):
+    name = req.get("run") or ""
+    run_dir = rel_ok(RUNS, name)
+    if not (run_dir / "run_config.json").exists():
+        raise ValueError("This run has no run_config.json yet (training has not started properly).")
+    args = [TOOLS / "sm_play.py", "--run-dir", run_dir, "--viewer", req.get("viewer", "viser"),
+            "--port", int(req.get("port", 8090))]
+    ckpt = req.get("checkpoint")
+    if ckpt and ckpt != "latest":
+        args += ["--checkpoint", rel_ok(run_dir / "checkpoints", ckpt)]
+    elif not (run_dir / "actor.pt").exists():
+        raise ValueError("No checkpoint yet. The first one is written after save_interval iterations.")
+    robot = read_json(run_dir / "gui_request.json").get("robot", "unitree_g1")
+    _, npz_dir = robot_paths(robot)
+    if req.get("motions") == "all":
+        args += ["--motion-file", str(npz_dir)]
+    elif req.get("motion"):
+        args += ["--motion-file", rel_ok(npz_dir, f"{req['motion']}.npz")]
+    return start_job("play", [{"cmd": uv_run(SUPERMIMIC, *args), "cwd": SUPERMIMIC, "env": gpu_env()}],
+                     {"run": name, "port": int(req.get("port", 8090)), "viewer": req.get("viewer", "viser")})
+
+
+def env_status():
+    def lfs_ok():
+        """True once `git lfs pull` replaced the SOMA G1 model pointer with the real file."""
+        probe = SOMA / "soma_retargeter/assets/robotics/unitree/g1/desc/mjcf/g1_29dof_rev_1_0.xml"
+        try:
+            with open(probe, "rb") as f:
+                return not f.read(64).startswith(b"version https://git-lfs")
+        except OSError:
+            return False
+    gpu = None
+    smi = shutil.which("nvidia-smi")
+    if smi:
+        try:
+            out = subprocess.run([smi, "--query-gpu=name,memory.used,memory.total,utilization.gpu",
+                                  "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5).stdout
+            gpu = [dict(zip(("name", "mem_used", "mem_total", "util"), [s.strip() for s in l.split(",")]))
+                   for l in out.strip().splitlines()]
+        except (OSError, subprocess.TimeoutExpired):
+            gpu = None
+    return {"uv": bool(uv_bin()), "gpu": gpu,
+            "soma": (SOMA / "app").exists(), "soma_env": (SOMA / ".venv").exists(), "soma_lfs": lfs_ok(),
+            "supermimic": (SUPERMIMIC / "src").exists() and (MJLAB / "src").exists(),
+            "supermimic_env": (SUPERMIMIC / ".venv").exists()}
+
+
+# ----------------------------------------------------------------------------- http
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, data, status=200):
+        body = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def host_ok(self):
+        # Blocks DNS rebinding: only requests addressed to this machine's loopback are served.
+        return self.headers.get("Host", "").split(":")[0] in ("127.0.0.1", "localhost")
+
+    def do_GET(self):
+        if not self.host_ok():
+            return self.reply({"error": "Forbidden"}, 403)
+        url = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        try:
+            if url.path == "/":
+                body = PAGE.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif url.path == "/api/state":
+                self.reply({"robots": {k: {"label": v["label"], "tasks": v["tasks"]} for k, v in ROBOTS.items()},
+                            "env": env_status(), "port": APP["port"], "root": str(ROOT),
+                            "human_dir": str(HUMAN_DIR.relative_to(ROOT)), "robot_dir": str(ROBOT_DIR.relative_to(ROOT))})
+            elif url.path == "/api/bvh":
+                self.reply({"files": list_bvh(q.get("robot", "unitree_g1"))})
+            elif url.path == "/api/motions":
+                self.reply({"files": list_motions(q.get("robot", "unitree_g1"))})
+            elif url.path == "/api/csv":
+                self.reply(csv_plot(q.get("robot", "unitree_g1"), q["rel"]))
+            elif url.path == "/api/runs":
+                self.reply({"runs": list_runs()})
+            elif url.path == "/api/metrics":
+                self.reply(run_metrics(q["run"]))
+            elif url.path == "/api/job":
+                job = JOBS.get(q["kind"])
+                self.reply(job.snapshot(int(q.get("since", 0))) if job else {"kind": q["kind"], "state": "idle",
+                                                                             "count": 0, "lines": []})
+            elif url.path == "/preview":
+                robot = q.get("robot", "unitree_g1")
+                robot_cfg(robot)
+                self.send_file(rel_ok(PREVIEWS / robot, f"{q['rel']}.mp4"), "video/mp4")
+            else:
+                self.reply({"error": "Not found"}, 404)
+        except (KeyError, ValueError, TypeError, FileNotFoundError) as exc:
+            self.reply({"error": f"{type(exc).__name__}: {exc}"}, 400)
+
+    def send_file(self, path, ctype):
+        size = path.stat().st_size
+        start, end = 0, size - 1
+        rng = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        if rng and (rng.group(1) or rng.group(2)):
+            if rng.group(1):
+                start = int(rng.group(1))
+                end = min(int(rng.group(2)), size - 1) if rng.group(2) else size - 1
+            else:
+                start = max(0, size - int(rng.group(2)))
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        else:
+            self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        with open(path, "rb") as f:
+            f.seek(start)
+            left = end - start + 1
+            try:
+                while left > 0:
+                    chunk = f.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def do_POST(self):
+        if not self.host_ok() or self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+            return self.reply({"error": "Forbidden"}, 403)
+        try:
+            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            path = urlparse(self.path).path
+            actions = {"/api/retarget": act_retarget, "/api/convert": act_convert, "/api/preview": act_preview,
+                       "/api/soma_viewer": act_soma_viewer, "/api/import_samples": act_import_samples,
+                       "/api/train": act_train, "/api/play": act_play}
+            if path in actions:
+                return self.reply(actions[path](req))
+            if path == "/api/stop":
+                job = JOBS.get(req["kind"])
+                if job and job.running():
+                    job.stop()
+                return self.reply({"ok": True})
+            self.reply({"error": "Not found"}, 404)
+        except (KeyError, ValueError, TypeError, OSError) as exc:
+            self.reply({"error": f"{type(exc).__name__}: {exc}" if not isinstance(exc, ValueError) else str(exc)}, 400)
+
+
+def selftest():
+    """Offline checks of the pure helpers (no GPU, no uv)."""
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "a").mkdir()
+    assert rel_ok(tmp, "a") == (tmp / "a").resolve()
+    try:
+        rel_ok(tmp, "../x")
+        raise AssertionError("escape allowed")
+    except ValueError:
+        pass
+    bvh = tmp / "m.bvh"
+    bvh.write_text("HIERARCHY\nROOT Hips\n{\n}\nMOTION\nFrames: 240\nFrame Time: 0.00833333\n0 0 0\n")
+    info = bvh_info(bvh)
+    assert info["frames"] == 240 and abs(info["fps"] - 120) < 0.01 and abs(info["duration"] - 2.0) < 0.01, info
+    assert NAME_OK.match("g1_run-1.a") and not NAME_OK.match("../x") and not NAME_OK.match("")
+    job = Job("t", [{"cmd": ["sh", "-c", "echo one; printf 'two\\rthree\\n'; exit 0"]}])
+    job.thread.join(10)
+    snap = job.snapshot()
+    assert snap["state"] == "done" and "one" in snap["lines"] and "three" in snap["lines"], snap
+    job = Job("t", [{"cmd": ["sh", "-c", "exit 3"]}, {"cmd": ["sh", "-c", "echo never"]}])
+    job.thread.join(10)
+    assert job.state == "failed" and "never" not in job.snapshot()["lines"]
+    job = Job("t", [{"cmd": ["sleep", "30"]}])
+    time.sleep(0.3)
+    job.stop()
+    job.thread.join(15)
+    assert job.state == "stopped", job.state
+    m = tmp / "metrics.jsonl"
+    m.write_text('{"step": 1, "Train/mean_reward": 0.5}\n{"step": 2')
+    assert len(METRICS.rows(m)) == 1
+    with open(m, "a") as f:
+        f.write(', "Train/mean_reward": 0.7}\n')
+    assert [r["step"] for r in METRICS.rows(m)] == [1, 2]
+    try:
+        import numpy as np
+        p = tmp / "x.npz"
+        np.savez(p, fps=np.array([50.0]), joint_pos=np.zeros((101, 29), np.float32))
+        i = npz_info(p)
+        assert i["frames"] == 101 and i["fps"] == 50.0 and i["duration"] == 2.02 and i["dofs"] == 29, i
+    except ImportError:
+        print("numpy not installed: npz_info check skipped")
+    shutil.rmtree(tmp)
+    print("selftest ok")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--port", type=int, default=7870)
+    p.add_argument("--gpu", type=int, help="CUDA device index for all jobs (sets CUDA_VISIBLE_DEVICES)")
+    p.add_argument("--no-browser", action="store_true")
+    p.add_argument("--selftest", action="store_true")
+    a = p.parse_args()
+    if a.selftest:
+        return selftest()
+    APP["gpu"] = a.gpu
+    for d in (HUMAN_DIR, ROBOT_DIR, RUNS):
+        d.mkdir(parents=True, exist_ok=True)
+    server = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    APP["port"] = server.server_address[1]
+    url = f"http://127.0.0.1:{APP['port']}/"
+    print(f"SuperMimic Trainer GUI: {url}  (loopback only)")
+    if not a.no_browser:
+        threading.Timer(0.5, webbrowser.open, [url]).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for job in JOBS.values():
+            if job.running():
+                job.stop()
+
+
+PAGE = (GUI_DIR / "page.html").read_text(encoding="utf-8") if (GUI_DIR / "page.html").exists() else "page.html missing"
+
+if __name__ == "__main__":
+    main()

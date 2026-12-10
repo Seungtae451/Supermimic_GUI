@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+# training outputs, previews, generated configs
+runs/
+wandb/
+# user data (keep the folders, not the files)
+Data/human_soma_data/*
+!Data/human_soma_data/README.md
+Data/robot_data/*
+!Data/robot_data/README.md
+# robot descriptions copied by scripts/setup.sh
+urdf/*
+!urdf/README.md
