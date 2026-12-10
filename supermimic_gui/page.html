@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>SuperMimic Trainer</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0d1117;--panel:#141922;--panel2:#1a212c;--line:#252d3a;--text:#e7ebf1;--mute:#8793a6;--acc:#5b9dff;
+--ok:#3fb68b;--warn:#e5a93d;--bad:#ef6a6a;--r:10px;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI","Apple SD Gothic Neo","Malgun Gothic",sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer;transition:.12s}
+button:hover:not(:disabled){border-color:#3a475a;background:#212a37}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.primary{background:var(--acc);border-color:var(--acc);color:#06101f;font-weight:600}
+button.primary:hover:not(:disabled){background:#7ab0ff;border-color:#7ab0ff}
+button.danger{border-color:#5b2b32;color:#ffb3b3}
+input,select,textarea{background:#0f141b;border:1px solid var(--line);border-radius:8px;padding:6px 9px;min-width:0}
+input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid var(--acc);outline-offset:-1px}
+.mono{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+#app{display:grid;grid-template-rows:54px 1fr;height:100%}
+header{display:flex;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{font-size:15px;margin:0 6px 0 0;letter-spacing:.2px;white-space:nowrap}
+header h1 b{color:var(--acc)}
+#robot{font-size:13px;max-width:220px}
+.tabs{display:flex;gap:6px}
+.tab{padding:5px 14px;border-radius:99px;font-size:13px;display:flex;gap:8px;align-items:center}
+.tab .n{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;background:#263042;font-size:11px;font-weight:700}
+.tab.on{background:#233654;border-color:var(--acc);color:#cfe1ff}.tab.on .n{background:var(--acc);color:#06101f}
+.tab .busy{width:7px;height:7px;border-radius:50%;background:var(--warn);display:none}.tab.run .busy{display:inline-block}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border:1px solid var(--line);border-radius:99px;color:var(--mute);font-size:12px;white-space:nowrap}
+.pill i{width:7px;height:7px;border-radius:50%;background:var(--mute)}
+.pill.ok i{background:var(--ok)}.pill.warn i{background:var(--warn)}.pill.bad i{background:var(--bad)}
+#toast{margin-left:auto;color:var(--mute);font-size:13px;max-width:30%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#toast.err{color:var(--bad)}#toast.good{color:var(--ok)}
+main{display:grid;grid-template-columns:300px minmax(0,1fr) 352px;min-height:0}
+aside,section.side{background:var(--panel);min-height:0;display:flex;flex-direction:column}
+aside{border-right:1px solid var(--line)}section.side{border-left:1px solid var(--line);overflow:auto}
+.h{padding:12px 14px 8px;font-size:11px;letter-spacing:.9px;text-transform:uppercase;color:var(--mute);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.h .r{text-transform:none;letter-spacing:0;font-size:12px}
+.tools{display:flex;gap:6px;padding:0 14px 10px;flex-wrap:wrap}.tools button{font-size:12px;padding:4px 10px}
+.list{overflow-y:auto;overflow-x:hidden;flex:1;padding:0 8px 10px}
+.item{display:grid;grid-template-columns:16px 10px 1fr auto;gap:8px;align-items:center;padding:7px 10px;border-radius:8px;cursor:pointer;border:1px solid transparent}
+.item.nochk{grid-template-columns:10px 1fr auto}
+.item:hover{background:var(--panel2)}.item.on{background:#1d2a41;border-color:#2c4a7a}
+.item input{margin:0}
+.dot{width:8px;height:8px;border-radius:50%;background:#394456}.dot.y{background:var(--warn)}.dot.g{background:var(--ok)}.dot.b{background:var(--acc)}.dot.r{background:var(--bad)}
+.item .n{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.item .t{font-size:12px;color:var(--mute);white-space:nowrap}
+.empty{padding:14px;color:var(--mute);font-size:13px}
+.empty code,.note code{background:#0f141b;border:1px solid var(--line);border-radius:5px;padding:0 5px;font-size:12px}
+.center{display:flex;flex-direction:column;min-width:0;min-height:0;padding:14px 16px;gap:10px}
+.stage{flex:1;min-height:240px;background:#000;border-radius:var(--r);border:1px solid var(--line);display:grid;place-items:center;position:relative;overflow:hidden}
+.stage video,.stage iframe{width:100%;height:100%;border:0;display:block;object-fit:contain;background:#000}
+.stage .msg{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--mute);padding:30px}
+.stage .msg h2{color:var(--text);font-weight:600;margin:0 0 6px;font-size:18px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:10px 12px}
+.card .ttl{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--mute);margin-bottom:6px}
+.card .ttl b{color:var(--text);font-weight:600}
+canvas{width:100%;display:block}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11px;color:var(--mute);margin-top:4px}
+.legend span::before{content:"";display:inline-block;width:10px;height:3px;border-radius:2px;background:var(--c);vertical-align:middle;margin-right:5px}
+.log{height:190px;overflow:auto;background:#0a0e14;border:1px solid var(--line);border-radius:var(--r);padding:8px 10px;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-all;color:#c4ccd8}
+.log .e{color:#ff8f8f}.log .c{color:#7ab0ff}
+.logbar{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mute)}
+.box{padding:0 14px 14px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--line)}
+.field{display:grid;grid-template-columns:120px 1fr;align-items:center;gap:8px;font-size:13px}
+.field span{color:var(--mute)}
+.field input,.field select{width:100%}
+.row2{display:flex;gap:8px}.row2>*{flex:1}
+.chk{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--mute);cursor:pointer}
+.note{font-size:12px;color:var(--mute);line-height:1.5}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:13px}.kv span{color:var(--mute)}
+.actions{padding:12px 14px;display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:auto;border-top:1px solid var(--line);position:sticky;bottom:0;background:var(--panel)}
+.actions .wide{grid-column:1/-1}
+.state{font-size:12px;padding:2px 8px;border-radius:99px;border:1px solid var(--line)}
+.state.running{color:var(--warn);border-color:#6b5320}.state.done{color:var(--ok);border-color:#235a45}.state.failed{color:var(--bad);border-color:#5b2b32}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid #fff4;border-top-color:#fff;border-radius:50%;animation:s .8s linear infinite;vertical-align:-2px;margin-right:6px}
+@keyframes s{to{transform:rotate(1turn)}}
+.hide{display:none!important}
+@media(max-width:1200px){main{grid-template-columns:250px minmax(0,1fr) 320px}}
+</style></head>
+<body><div id="app">
+<header>
+ <h1>SuperMimic <b>Trainer</b></h1>
+ <select id="robot" title="Robot"></select>
+ <div class="tabs">
+  <button class="tab on" data-tab="retarget"><span class="n">1</span>리타게팅<i class="busy"></i></button>
+  <button class="tab" data-tab="train"><span class="n">2</span>학습<i class="busy"></i></button>
+  <button class="tab" data-tab="sim"><span class="n">3</span>시뮬레이션<i class="busy"></i></button>
+ </div>
+ <span class="pill" id="gpupill"><i></i>GPU</span>
+ <span class="pill" id="envpill"><i></i>환경</span>
+ <div id="toast"></div>
+</header>
+
+<!-- 1. Retargeting -->
+<main id="tab-retarget">
+ <aside>
+  <div class="h"><span>SOMA 사람 모션 (BVH)</span><span class="r" id="bvhcount"></span></div>
+  <div class="tools"><button id="bvhall">전체 선택</button><button id="bvhnone">선택 해제</button><button id="bvhsamples" title="soma-retargeter 예제 BVH 10개를 Data/human_soma_data/soma_samples 로 복사">예제 가져오기</button><button id="bvhreload">새로고침</button></div>
+  <div class="list" id="bvhlist"></div>
+ </aside>
+ <div class="center">
+  <div class="stage" id="rstage"><video id="rvid" controls loop muted playsinline class="hide"></video>
+   <div class="msg" id="rmsg"><div><h2>리타게팅 미리보기</h2>왼쪽에서 모션을 고르세요. 리타게팅이 끝난 모션은 <b>미리보기 렌더</b>로<br>G1에 입혀진 동작을 영상으로 확인할 수 있습니다.</div></div></div>
+  <div class="card"><div class="ttl"><b id="plotname">관절 궤적</b><span id="plotinfo"></span></div><canvas id="rplot" style="height:140px"></canvas><div class="legend" id="rlegend"></div></div>
+  <div class="logbar"><span>로그</span><span class="state" id="rstate">idle</span><span style="flex:1"></span><button id="rstop" class="danger" disabled>중지</button></div>
+  <div class="log" id="rlog"></div>
+ </div>
+ <section class="side">
+  <div class="h"><span>선택한 모션</span></div>
+  <div class="box"><div class="kv" id="rdetail"><span>파일</span><b>–</b></div></div>
+  <div class="h"><span>리타게팅 설정</span></div>
+  <div class="box">
+   <label class="field"><span>Batch size</span><input id="rbatch" type="number" min="1" value="10" title="한 번에 같이 리타게팅할 모션 수 (GPU 메모리)"></label>
+   <label class="field"><span>BVH fps (기본값)</span><input id="rinfps" type="number" min="1" value="120" title="BVH에 Frame Time이 없을 때만 사용"></label>
+   <label class="field"><span>출력 fps</span><input id="routfps" type="number" min="1" value="50" title="SuperMimic 제어 주기 50 Hz"></label>
+   <label class="chk"><input type="checkbox" id="rprev" checked> 끝나면 첫 3개 미리보기 영상 렌더</label>
+   <div class="note">SOMA Retargeter (NVIDIA)로 BVH → G1 CSV를 만든 뒤 SuperMimic 학습용 <code>npz</code>(50 fps, 속도 포함)로 변환합니다. 결과: <code>Data/robot_data/&lt;robot&gt;/csv, npz</code></div>
+  </div>
+  <div class="actions">
+   <button id="rrun" class="primary wide">선택한 모션 리타게팅</button>
+   <button id="rpreview">미리보기 렌더</button><button id="rconvert" title="이미 있는 CSV를 npz로 다시 변환">CSV → npz 재변환</button>
+   <button id="rviewer" class="wide" title="SOMA Retargeter의 인터랙티브 창(OpenGL)을 이 컴퓨터 화면에 엽니다">SOMA 뷰어 열기 (GL 창)</button>
+  </div>
+ </section>
+</main>
+
+<!-- 2. Training -->
+<main id="tab-train" class="hide">
+ <aside>
+  <div class="h"><span>로봇 모션 (학습 데이터)</span><span class="r" id="mcount"></span></div>
+  <div class="tools"><button id="mall">전체 선택</button><button id="mnone">선택 해제</button><button id="mreload">새로고침</button></div>
+  <div class="list" id="mlist"></div>
+ </aside>
+ <div class="center">
+  <div class="card" style="flex:1;min-height:0;display:flex;flex-direction:column">
+   <div class="ttl"><b id="tchartname">학습 곡선</b><select id="tkey" style="font-size:12px;padding:3px 6px;max-width:320px"></select><span style="flex:1"></span><span id="tstep" class="mono"></span></div>
+   <div style="flex:1;min-height:120px;position:relative"><canvas id="tplot" style="position:absolute;inset:0;height:100%"></canvas>
+    <div class="msg" id="tmsg" style="position:absolute;inset:0;display:grid;place-items:center;color:var(--mute);text-align:center">학습을 시작하거나 오른쪽에서 실행(run)을 고르면 곡선이 여기에 그려집니다.</div></div>
+  </div>
+  <div class="logbar"><span>로그</span><span class="state" id="tstate">idle</span><span id="tjobrun" class="mono"></span><span style="flex:1"></span><button id="tstop" class="danger" disabled>학습 중지</button></div>
+  <div class="log" id="tlog"></div>
+ </div>
+ <section class="side">
+  <div class="h"><span>새 학습</span></div>
+  <div class="box">
+   <label class="field"><span>Run 이름</span><input id="tname" placeholder="비우면 자동 (g1_날짜)" spellcheck="false"></label>
+   <label class="field"><span>Task</span><select id="ttask"></select></label>
+   <label class="field"><span>병렬 환경 수</span><input id="tenvs" type="number" min="1" value="4096"></label>
+   <label class="field"><span>최대 iteration</span><input id="titers" type="number" min="1" value="20000"></label>
+   <label class="field"><span>저장 간격</span><input id="tsave" type="number" min="1" value="1000"></label>
+   <label class="field"><span>스냅샷 보관</span><input id="tkeep" type="number" min="0" value="5"></label>
+   <label class="field"><span>추가 인자</span><input id="textra" placeholder="예: --runner.replay-ratio 16" spellcheck="false"></label>
+   <div class="note" id="tsel">선택한 모션 0개 (선택이 없으면 전체 사용)</div>
+   <div class="note">공식 SuperMimic(HybridRobotics) 트레이너를 그대로 실행합니다. W&amp;B는 오프라인, 체크포인트는 <code>runs/&lt;이름&gt;/</code>. RTX 4090(24 GB)에서 메모리가 부족하면 환경 수를 2048로 줄이세요.</div>
+  </div>
+  <div class="h"><span>실행 목록</span><button id="rreload2" style="font-size:12px;padding:3px 9px">새로고침</button></div>
+  <div class="list" id="runlist" style="flex:none;padding-bottom:4px"></div>
+  <div class="actions"><button id="tstart" class="primary wide">학습 시작</button></div>
+ </section>
+</main>
+
+<!-- 3. Simulation -->
+<main id="tab-sim" class="hide">
+ <aside>
+  <div class="h"><span>학습된 정책 (runs)</span><span class="r" id="scount"></span></div>
+  <div class="tools"><button id="sreload">새로고침</button></div>
+  <div class="list" id="slist"></div>
+ </aside>
+ <div class="center">
+  <div class="stage" id="sstage"><iframe id="sframe" class="hide" title="Viser viewer"></iframe>
+   <div class="msg" id="smsg"><div><h2>시뮬레이션 뷰어</h2>왼쪽에서 정책을 고르고 <b>시뮬레이션 시작</b>을 누르세요.<br>MuJoCo-Warp 물리에서 SuperMimic 정책이 참조 모션을 따라 움직이는 모습을 Viser 3D 뷰어로 보여줍니다.</div></div></div>
+  <div class="logbar"><span>로그</span><span class="state" id="sstate">idle</span><span style="flex:1"></span><a id="sopen" href="#" target="_blank" class="hide" style="color:var(--acc);font-size:12px">새 탭에서 열기 ↗</a><button id="sstop" class="danger" disabled>시뮬레이션 중지</button></div>
+  <div class="log" id="slog" style="height:150px"></div>
+ </div>
+ <section class="side">
+  <div class="h"><span>선택한 정책</span></div>
+  <div class="box"><div class="kv" id="sdetail"><span>Run</span><b>–</b></div></div>
+  <div class="h"><span>재생 설정</span></div>
+  <div class="box">
+   <label class="field"><span>체크포인트</span><select id="sckpt"></select></label>
+   <label class="field"><span>모션</span><select id="smotion"></select></label>
+   <label class="field"><span>뷰어</span><select id="sviewer"><option value="viser">Viser (이 화면에 표시)</option><option value="native">MuJoCo 창 (데스크톱)</option></select></label>
+   <label class="field"><span>Viser 포트</span><input id="sport" type="number" value="8090"></label>
+   <div class="note">Viser 뷰어 왼쪽 패널에서 모션 클립을 바꾸고 재생/일시정지할 수 있습니다. 파란 고스트는 참조 모션, 실제 로봇은 정책이 물리 시뮬레이션에서 움직이는 결과입니다.</div>
+  </div>
+  <div class="actions"><button id="sstart" class="primary wide">시뮬레이션 시작</button></div>
+ </section>
+</main>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const el=(t,p={},k=[])=>{const n=Object.assign(document.createElement(t),p);n.append(...k);return n};
+const COLORS=['#5b9dff','#3fb68b','#e5a93d','#c678dd','#ef6a6a','#4fd1d9','#f08c4a','#a3d35f'];
+const S={tab:'retarget',robot:'unitree_g1',robots:{},env:{},bvh:[],bsel:new Set(),bcur:null,motions:[],msel:new Set(),
+ runs:[],trun:null,srun:null,jobs:{retarget:{since:0,state:'idle'},train:{since:0,state:'idle'},play:{since:0,state:'idle'}},
+ metrics:null,lastPlayState:null};
+function toast(msg,kind=''){const t=$('toast');t.textContent=msg;t.title=msg;t.className=kind}
+async function api(path,body){
+  const r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const j=await r.json().catch(()=>({error:'Bad response'}));
+  if(!r.ok)throw new Error(j.error||'Request failed');return j}
+const q=s=>encodeURIComponent(s);
+const fmtDur=s=>s==null?'':s<60?s.toFixed(1)+'s':Math.floor(s/60)+'m '+Math.round(s%60)+'s';
+const fmtN=x=>x==null?'–':Math.abs(x)>=1000?x.toLocaleString():(+x).toPrecision(4).replace(/\.?0+$/,'');
+
+// ---------------- header / tabs
+document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
+function setTab(t){S.tab=t;document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
+  ['retarget','train','sim'].forEach(x=>$('tab-'+x).classList.toggle('hide',x!==t));
+  localStorage.tab=t;
+  if(t==='retarget')loadBvh();if(t==='train'){loadMotions();loadRuns()}if(t==='sim')loadRuns();
+  if(t==='train')requestAnimationFrame(drawMetrics)}
+async function boot(){
+  const st=await api('/api/state');S.robots=st.robots;S.env=st.env;
+  $('robot').replaceChildren(...Object.entries(st.robots).map(([k,v])=>new Option(v.label,k)));
+  S.robot=st.robots[localStorage.robot]?localStorage.robot:Object.keys(st.robots)[0];$('robot').value=S.robot;
+  renderEnv();fillTasks();
+  setTab(localStorage.tab||'retarget');
+  pollJobs();setInterval(pollJobs,1500);setInterval(()=>{if(S.tab==='train'){loadRuns(true);loadMetrics()}},5000);
+  setInterval(async()=>{try{S.env=(await api('/api/state')).env;renderEnv()}catch(e){}},15000)}
+$('robot').onchange=()=>{S.robot=$('robot').value;localStorage.robot=S.robot;S.bsel.clear();S.msel.clear();fillTasks();setTab(S.tab)};
+function fillTasks(){$('ttask').replaceChildren(...S.robots[S.robot].tasks.map(t=>new Option(t,t)))}
+function renderEnv(){const e=S.env,g=$('gpupill');
+  if(e.gpu&&e.gpu.length){const x=e.gpu[0];g.className='pill ok';g.lastChild.textContent=` ${x.name.replace('NVIDIA ','').replace('GeForce ','')} · ${(x.mem_used/1024).toFixed(1)}/${(x.mem_total/1024).toFixed(0)} GB · ${x.util}%`}
+  else{g.className='pill warn';g.lastChild.textContent=' GPU 없음 (nvidia-smi)'}
+  const miss=[];if(!e.uv)miss.push('uv');if(!e.soma)miss.push('soma-retargeter');else if(!e.soma_lfs)miss.push('SOMA git-lfs 에셋');
+  if(!e.supermimic)miss.push('supermimic/mjlab');if(!e.soma_env)miss.push('SOMA 환경');if(!e.supermimic_env)miss.push('SuperMimic 환경');
+  const p=$('envpill');p.className='pill '+(miss.length?'warn':'ok');p.lastChild.textContent=miss.length?' 설치 필요':' 환경 준비됨';
+  p.title=miss.length?'scripts/setup.sh 를 실행하세요. 부족: '+miss.join(', '):'uv, SOMA Retargeter, SuperMimic 환경 확인됨'}
+
+// ---------------- jobs / logs
+const LOGS={retarget:'rlog',train:'tlog',play:'slog'},STATES={retarget:'rstate',train:'tstate',play:'sstate'},STOPS={retarget:'rstop',train:'tstop',play:'sstop'};
+const TABOF={retarget:'retarget',train:'train',play:'sim'};
+async function pollJobs(){for(const kind of Object.keys(LOGS)){try{
+  const j=S.jobs[kind],r=await api(`/api/job?kind=${kind}&since=${j.since}`);
+  if(r.count<j.since){j.since=0;$(LOGS[kind]).textContent='';continue}
+  if(r.lines&&r.lines.length)appendLog(kind,r.lines);j.since=r.count;
+  const prev=j.state;j.state=r.state;j.meta=r.meta||{};
+  const s=$(STATES[kind]);s.textContent=r.state==='running'&&r.steps>1?`running ${r.step+1}/${r.steps}`:r.state;s.className='state '+r.state;
+  $(STOPS[kind]).disabled=r.state!=='running';
+  document.querySelector(`.tab[data-tab=${TABOF[kind]}]`).classList.toggle('run',r.state==='running');
+  if(prev==='running'&&r.state!=='running')jobEnded(kind,r);
+  if(kind==='train')$('tjobrun').textContent=r.state==='running'&&j.meta.run?j.meta.run:'';
+  if(kind==='play')playStatus(r);
+ }catch(e){}}}
+function appendLog(kind,lines){const box=$(LOGS[kind]),stick=box.scrollTop+box.clientHeight>=box.scrollHeight-30;
+  const frag=document.createDocumentFragment();
+  for(const l of lines){const d=el('div',{textContent:l});if(/error|traceback|failed/i.test(l))d.className='e';else if(l.startsWith('$ ')||l.startsWith('[GUI]'))d.className='c';frag.append(d)}
+  box.append(frag);while(box.childNodes.length>3000)box.firstChild.remove();if(stick)box.scrollTop=box.scrollHeight}
+function jobEnded(kind,r){const ok=r.state==='done';toast(`${{retarget:'리타게팅',train:'학습',play:'시뮬레이션'}[kind]} ${ok?'완료':r.state}`,ok?'good':'err');
+  if(kind==='retarget'){loadBvh();if(S.bcur)showBvh(S.bcur)}if(kind==='train')loadRuns()}
+for(const k of Object.keys(STOPS))$(STOPS[k]).onclick=async()=>{try{await api('/api/stop',{kind:k});toast('중지 요청을 보냈습니다')}catch(e){toast(e.message,'err')}};
+
+// ---------------- 1. retargeting
+async function loadBvh(){try{S.bvh=(await api(`/api/bvh?robot=${q(S.robot)}`)).files;renderBvh()}catch(e){toast(e.message,'err')}}
+function renderBvh(){const L=$('bvhlist');L.replaceChildren();
+  $('bvhcount').textContent=S.bvh.length?`${S.bvh.filter(b=>b.npz).length}/${S.bvh.length} 완료`:'';
+  if(!S.bvh.length){L.append(el('div',{className:'empty',innerHTML:'BVH 파일이 없습니다.<br><code>Data/human_soma_data/</code> 에 SOMA 스켈레톤 BVH를 넣거나 <b>예제 가져오기</b>를 누르세요.'}));return}
+  for(const b of S.bvh){const cb=el('input',{type:'checkbox',checked:S.bsel.has(b.rel)});
+    cb.onclick=e=>{e.stopPropagation();cb.checked?S.bsel.add(b.rel):S.bsel.delete(b.rel)};
+    const dot=el('i',{className:'dot '+(b.npz?'g':b.csv?'y':''),title:b.npz?'npz 준비됨':b.csv?'CSV만 있음':'아직 리타게팅 안 됨'});
+    const info=b.lfs?'LFS 포인터':b.duration!=null?fmtDur(b.duration):'';
+    const it=el('div',{className:'item'+(S.bcur===b.rel?' on':''),title:b.rel},[cb,dot,el('span',{className:'n',textContent:b.rel}),el('span',{className:'t',textContent:info})]);
+    it.onclick=()=>showBvh(b.rel);L.append(it)}}
+$('bvhall').onclick=()=>{S.bvh.forEach(b=>S.bsel.add(b.rel));renderBvh()};
+$('bvhnone').onclick=()=>{S.bsel.clear();renderBvh()};
+$('bvhreload').onclick=loadBvh;
+$('bvhsamples').onclick=async()=>{try{const r=await api('/api/import_samples',{});toast(`예제 ${r.copied}개 → ${r.folder}`,'good');loadBvh()}catch(e){toast(e.message,'err')}};
+async function showBvh(rel){S.bcur=rel;renderBvh();const b=S.bvh.find(x=>x.rel===rel)||{};
+  $('rdetail').replaceChildren(...[['파일',rel],['길이',b.duration!=null?`${fmtDur(b.duration)} · ${b.frames} frames · ${b.fps} fps`:b.lfs?'Git LFS 포인터 (git lfs pull 필요)':'–'],
+    ['상태',b.npz?'리타게팅 + npz 완료':b.csv?'CSV만 있음 (재변환 필요)':'리타게팅 전']].flatMap(([k,v])=>[el('span',{textContent:k}),el('b',{textContent:v})]));
+  const v=$('rvid');
+  if(b.preview){v.src=`/preview?robot=${q(S.robot)}&rel=${q(rel)}&t=${Date.now()}`;v.classList.remove('hide');$('rmsg').classList.add('hide');v.play().catch(()=>{})}
+  else{v.pause();v.removeAttribute('src');v.classList.add('hide');$('rmsg').classList.remove('hide');
+    $('rmsg').firstElementChild.innerHTML=b.npz?'<h2>미리보기 영상 없음</h2>오른쪽 <b>미리보기 렌더</b>를 누르면 G1 동작을 영상으로 만듭니다.':'<h2>아직 리타게팅 전</h2>체크하고 <b>선택한 모션 리타게팅</b>을 누르세요.'}
+  $('plotname').textContent=rel;$('plotinfo').textContent='';$('rlegend').replaceChildren();
+  const c=$('rplot'),g=c.getContext('2d');sizeCanvas(c);g.clearRect(0,0,c.width,c.height);
+  if(!b.csv)return;
+  try{const d=await api(`/api/csv?robot=${q(S.robot)}&rel=${q(rel)}`);if(S.bcur!==rel)return;
+    $('plotinfo').textContent=`${d.frames} frames · 관절 [deg], 루트 높이 [m]`;drawSeries(c,d.series)}catch(e){toast(e.message,'err')}}
+function sizeCanvas(c){const r=c.getBoundingClientRect(),dpr=devicePixelRatio||1;c.width=Math.max(10,r.width*dpr);c.height=Math.max(10,(r.height||150)*dpr);return dpr}
+function drawSeries(c,series){const g=c.getContext('2d'),dpr=devicePixelRatio||1,W=c.width,H=c.height,P=6*dpr;
+  g.clearRect(0,0,W,H);const names=Object.keys(series);const lg=$('rlegend');lg.replaceChildren();
+  const joints=names.filter(n=>n!=='root_translateZ');let lo=Infinity,hi=-Infinity;
+  joints.forEach(n=>series[n].forEach(v=>{lo=Math.min(lo,v);hi=Math.max(hi,v)}));if(!(hi>lo)){lo-=1;hi+=1}
+  g.strokeStyle='#252d3a';g.lineWidth=1;for(let i=0;i<=4;i++){const y=P+(H-2*P)*i/4;g.beginPath();g.moveTo(0,y);g.lineTo(W,y);g.stroke()}
+  const line=(arr,mn,mx,col,w)=>{g.strokeStyle=col;g.lineWidth=w*dpr;g.beginPath();arr.forEach((v,i)=>{const x=i/(arr.length-1||1)*W,y=H-P-(v-mn)/(mx-mn)*(H-2*P);i?g.lineTo(x,y):g.moveTo(x,y)});g.stroke()};
+  joints.forEach((n,i)=>{line(series[n],lo,hi,COLORS[i%COLORS.length],1.3);lg.append(el('span',{textContent:n.replace('_joint',''),style:`--c:${COLORS[i%COLORS.length]}`}))});
+  if(series.root_translateZ){const z=series.root_translateZ,zl=Math.min(...z),zh=Math.max(...z);line(z,zl-0.05,zh+0.05,'#ffffff',2);
+    lg.append(el('span',{textContent:`root z ${zl.toFixed(2)}–${zh.toFixed(2)} m`,style:'--c:#fff'}))}
+  g.fillStyle='#8793a6';g.font=`${10*dpr}px system-ui`;g.fillText(`${hi.toFixed(0)}°`,4*dpr,P+10*dpr);g.fillText(`${lo.toFixed(0)}°`,4*dpr,H-P-2*dpr)}
+function selectedBvh(){const s=[...S.bsel];return s.length?s:S.bcur?[S.bcur]:[]}
+const rparams=()=>({robot:S.robot,batch_size:+$('rbatch').value,input_fps:+$('rinfps').value,output_fps:+$('routfps').value});
+$('rrun').onclick=async()=>{const rels=selectedBvh();if(!rels.length)return toast('리타게팅할 BVH를 고르세요','err');
+  try{await api('/api/retarget',{...rparams(),rels,previews:$('rprev').checked?3:0});$('rlog').textContent='';S.jobs.retarget.since=0;toast(`${rels.length}개 리타게팅 시작`)}catch(e){toast(e.message,'err')}};
+$('rconvert').onclick=async()=>{const rels=selectedBvh().filter(r=>(S.bvh.find(b=>b.rel===r)||{}).csv);
+  try{await api('/api/convert',{...rparams(),rels:rels.length?rels:null});$('rlog').textContent='';S.jobs.retarget.since=0;toast('CSV → npz 변환 시작')}catch(e){toast(e.message,'err')}};
+$('rpreview').onclick=async()=>{const rels=selectedBvh().filter(r=>(S.bvh.find(b=>b.rel===r)||{}).npz);if(!rels.length)return toast('리타게팅이 끝난(초록) 모션을 고르세요','err');
+  try{await api('/api/preview',{robot:S.robot,rels});$('rlog').textContent='';S.jobs.retarget.since=0;toast(`미리보기 ${rels.length}개 렌더 시작`)}catch(e){toast(e.message,'err')}};
+$('rviewer').onclick=async()=>{try{await api('/api/soma_viewer',{robot:S.robot});toast('SOMA 뷰어 창을 여는 중 (데스크톱 화면 확인)','good')}catch(e){toast(e.message,'err')}};
+
+// ---------------- 2. training
+async function loadMotions(){try{S.motions=(await api(`/api/motions?robot=${q(S.robot)}`)).files;renderMotions()}catch(e){toast(e.message,'err')}}
+function renderMotions(){const L=$('mlist');L.replaceChildren();
+  const tot=S.motions.reduce((a,m)=>a+(m.duration||0),0);$('mcount').textContent=S.motions.length?`${S.motions.length}개 · ${fmtDur(tot)}`:'';
+  if(!S.motions.length){L.append(el('div',{className:'empty',innerHTML:'학습할 로봇 모션이 없습니다.<br>먼저 <b>1 리타게팅</b>에서 SOMA 데이터를 변환하세요.'}));}
+  for(const m of S.motions){const cb=el('input',{type:'checkbox',checked:S.msel.has(m.rel)});
+    cb.onclick=e=>{e.stopPropagation();cb.checked?S.msel.add(m.rel):S.msel.delete(m.rel);selInfo()};
+    const it=el('div',{className:'item',title:m.path},[cb,el('i',{className:'dot '+(m.error?'r':'g')}),el('span',{className:'n',textContent:m.rel}),el('span',{className:'t',textContent:m.error?'읽기 실패':fmtDur(m.duration)})]);
+    it.onclick=()=>{cb.checked=!cb.checked;cb.onclick({stopPropagation(){}})};L.append(it)}
+  selInfo()}
+function selInfo(){const sel=S.motions.filter(m=>S.msel.has(m.rel)),use=sel.length?sel:S.motions;
+  $('tsel').textContent=`학습 데이터: ${use.length}개 모션 · ${fmtDur(use.reduce((a,m)=>a+(m.duration||0),0))}`+(sel.length?' (선택)':' (전체)')}
+$('mall').onclick=()=>{S.motions.forEach(m=>S.msel.add(m.rel));renderMotions()};
+$('mnone').onclick=()=>{S.msel.clear();renderMotions()};$('mreload').onclick=loadMotions;
+async function loadRuns(quiet){try{S.runs=(await api('/api/runs')).runs;renderRuns()}catch(e){if(!quiet)toast(e.message,'err')}}
+function runDot(r){return r.running?'y':r.has_ckpt?'g':'b'}
+function runItem(r,cur,onclick){const it=el('div',{className:'item nochk'+(cur===r.name?' on':''),title:r.task||''},[
+  el('i',{className:'dot '+runDot(r)}),el('span',{className:'n',textContent:r.name}),
+  el('span',{className:'t',textContent:(r.running?'학습 중 · ':'')+(r.step!=null?`it ${r.step.toLocaleString()}`:'')})]);it.onclick=onclick;return it}
+function renderRuns(){
+  const L=$('runlist');L.replaceChildren();
+  if(!S.runs.length)L.append(el('div',{className:'empty',textContent:'아직 학습한 run이 없습니다.'}));
+  S.runs.forEach(r=>L.append(runItem(r,S.trun,()=>{S.trun=r.name;S.metrics=null;renderRuns();loadMetrics()})));
+  if(!S.trun){const live=S.runs.find(r=>r.running)||S.runs[0];if(live){S.trun=live.name;loadMetrics()}}
+  const R=$('slist');R.replaceChildren();const ready=S.runs.filter(r=>r.has_ckpt);$('scount').textContent=ready.length?`${ready.length}개`:'';
+  if(!ready.length)R.append(el('div',{className:'empty',innerHTML:'체크포인트가 있는 run이 없습니다.<br><b>2 학습</b>에서 학습하면 저장 간격마다 체크포인트가 생깁니다.'}));
+  ready.forEach(r=>R.append(runItem(r,S.srun,()=>selectSimRun(r.name))));
+  if(!S.srun&&ready[0])selectSimRun(ready[0].name)}
+$('rreload2').onclick=()=>loadRuns();
+async function loadMetrics(){if(!S.trun)return;try{const m=await api(`/api/metrics?run=${q(S.trun)}`);S.metrics=m;
+  const sel=$('tkey'),cur=sel.value||localStorage.tkey||'Train/mean_reward';
+  if(sel.options.length!==m.keys.length||[...sel.options].some((o,i)=>o.value!==m.keys[i]))sel.replaceChildren(...m.keys.map(k=>new Option(k,k)));
+  sel.value=m.keys.includes(cur)?cur:(m.keys.find(k=>/reward/i.test(k))||m.keys[0]||'');drawMetrics()}catch(e){}}
+$('tkey').onchange=()=>{localStorage.tkey=$('tkey').value;drawMetrics()};
+function drawMetrics(){const c=$('tplot'),m=S.metrics,key=$('tkey').value;$('tchartname').textContent=S.trun?`학습 곡선 · ${S.trun}`:'학습 곡선';
+  const pts=m&&key?m.rows.filter(r=>r[key]!=null&&isFinite(r[key])).map(r=>[r.step,r[key]]):[];
+  $('tmsg').classList.toggle('hide',pts.length>1);if(pts.length&&m)$('tstep').textContent=`iteration ${m.rows[m.rows.length-1].step.toLocaleString()} · ${key} = ${fmtN(pts[pts.length-1][1])}`;else $('tstep').textContent='';
+  const dpr=sizeCanvas(c),g=c.getContext('2d'),W=c.width,H=c.height,L=48*dpr,B=20*dpr,T=8*dpr,R=10*dpr;g.clearRect(0,0,W,H);if(pts.length<2)return;
+  let x0=pts[0][0],x1=pts[pts.length-1][0],y0=Infinity,y1=-Infinity;pts.forEach(p=>{y0=Math.min(y0,p[1]);y1=Math.max(y1,p[1])});if(!(y1>y0)){y0-=1;y1+=1}if(!(x1>x0))x1=x0+1;
+  const X=x=>L+(x-x0)/(x1-x0)*(W-L-R),Y=y=>T+(1-(y-y0)/(y1-y0))*(H-T-B);
+  g.font=`${10*dpr}px system-ui`;g.fillStyle='#8793a6';g.strokeStyle='#252d3a';g.lineWidth=1;
+  for(let i=0;i<=4;i++){const v=y0+(y1-y0)*i/4,y=Y(v);g.beginPath();g.moveTo(L,y);g.lineTo(W-R,y);g.stroke();g.fillText(fmtN(v),4*dpr,y+3*dpr)}
+  for(let i=0;i<=4;i++){const v=x0+(x1-x0)*i/4;g.fillText(Math.round(v).toLocaleString(),X(v)-12*dpr,H-5*dpr)}
+  g.strokeStyle='#5b9dff44';g.lineWidth=1*dpr;g.beginPath();pts.forEach((p,i)=>i?g.lineTo(X(p[0]),Y(p[1])):g.moveTo(X(p[0]),Y(p[1])));g.stroke();
+  const k=Math.max(1,Math.round(pts.length/60));g.strokeStyle='#5b9dff';g.lineWidth=2*dpr;g.beginPath();
+  pts.forEach((p,i)=>{const a=pts.slice(Math.max(0,i-k),i+1),v=a.reduce((s,q)=>s+q[1],0)/a.length;i?g.lineTo(X(p[0]),Y(v)):g.moveTo(X(p[0]),Y(v))});g.stroke()}
+addEventListener('resize',()=>{if(S.tab==='train')drawMetrics()});
+$('tstart').onclick=async()=>{const body={robot:S.robot,name:$('tname').value.trim(),task:$('ttask').value,num_envs:+$('tenvs').value,
+  max_iterations:+$('titers').value,save_interval:+$('tsave').value,keep:+$('tkeep').value,extra:$('textra').value,rels:[...S.msel]};
+  try{const r=await api('/api/train',body);S.trun=r.meta.run;S.metrics=null;$('tlog').textContent='';S.jobs.train.since=0;toast(`학습 시작: ${r.meta.run} (${r.meta.motions}개 모션)`,'good');setTimeout(loadRuns,800)}catch(e){toast(e.message,'err')}};
+
+// ---------------- 3. simulation
+async function selectSimRun(name){S.srun=name;const r=S.runs.find(x=>x.name===name);renderRunsSimOnly();if(!r)return;
+  $('sdetail').replaceChildren(...[['Run',r.name],['Task',r.task||'–'],['Iteration',r.step!=null?r.step.toLocaleString():'–'],['Mean reward',fmtN(r.reward)],['모션',r.motions?`${r.motions}개`:'–'],['시작',r.started||'–']]
+    .flatMap(([k,v])=>[el('span',{textContent:k}),el('b',{textContent:v})]));
+  $('sckpt').replaceChildren(new Option('최신 (latest)','latest'),...[...r.snapshots].reverse().map(s=>new Option(s.replace('iter_','iteration ').replace(/ 0+/,' '),s)));
+  if(!S.motions.length)await loadMotions();
+  $('smotion').replaceChildren(new Option('학습에 쓴 모션 전체','train'),new Option('이 로봇의 모든 모션','all'),...S.motions.map(m=>new Option(m.rel,m.rel)))}
+function renderRunsSimOnly(){document.querySelectorAll('#slist .item').forEach(it=>it.classList.toggle('on',it.querySelector('.n').textContent===S.srun))}
+$('sreload').onclick=()=>loadRuns();
+$('sstart').onclick=async()=>{if(!S.srun)return toast('정책(run)을 고르세요','err');const mv=$('smotion').value;
+  const body={run:S.srun,checkpoint:$('sckpt').value,viewer:$('sviewer').value,port:+$('sport').value,motions:mv==='all'?'all':undefined,motion:mv!=='all'&&mv!=='train'?mv:undefined};
+  try{await api('/api/play',body);$('slog').textContent='';S.jobs.play.since=0;S.lastPlayState=null;S.playSeen=false;
+    $('sframe').classList.add('hide');$('smsg').classList.remove('hide');
+    $('smsg').firstElementChild.innerHTML='<h2><span class="spin"></span>시뮬레이터 시작 중</h2>처음에는 Warp 커널 컴파일 때문에 1~2분 걸릴 수 있습니다.';toast('시뮬레이션 시작')}catch(e){toast(e.message,'err')}};
+function playStatus(r){const meta=r.meta||{};
+  if(r.lines&&r.lines.length&&!S.playSeen)S.playSeen=r.lines.some(l=>/\[INFO\] Viser viewer:/.test(l));
+  const ready=r.state==='running'&&meta.viewer==='viser'&&S.playSeen;
+  const key=r.state+':'+(ready?'ready':'');if(key===S.lastPlayState)return;
+  if(r.state==='running'&&!ready&&S.lastPlayState&&S.lastPlayState.endsWith('ready'))return;
+  S.lastPlayState=key;const f=$('sframe'),open=$('sopen');
+  if(ready){const url=`http://127.0.0.1:${meta.port}/`;setTimeout(()=>{f.src=url;f.classList.remove('hide');$('smsg').classList.add('hide')},1500);open.href=url;open.classList.remove('hide')}
+  else if(r.state==='running'&&meta.viewer==='native'){$('smsg').firstElementChild.innerHTML='<h2>MuJoCo 창에서 재생 중</h2>데스크톱에 열린 MuJoCo 뷰어 창을 확인하세요.'}
+  else if(r.state!=='running'){f.classList.add('hide');f.removeAttribute('src');open.classList.add('hide');$('smsg').classList.remove('hide');
+    if(r.state!=='idle')$('smsg').firstElementChild.innerHTML=`<h2>시뮬레이션 ${r.state==='failed'?'실패':'종료'}</h2>${r.state==='failed'?'아래 로그를 확인하세요.':'다시 시작하려면 <b>시뮬레이션 시작</b>을 누르세요.'}`}}
+boot().catch(e=>toast(e.message,'err'));
+</script>
+</body></html>

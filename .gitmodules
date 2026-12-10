@@ -1,0 +1,9 @@
+[submodule "supermimic"]
+	path = supermimic
+	url = https://github.com/HybridRobotics/supermimic.git
+[submodule "mjlab_research"]
+	path = mjlab_research
+	url = https://github.com/HybridRobotics/mjlab_research.git
+[submodule "soma-retargeter"]
+	path = soma-retargeter
+	url = https://github.com/NVIDIA/soma-retargeter.git
