@@ -75,8 +75,6 @@ Kimodo 환경 (`kimodo/.venv` Python 3.12 + PyTorch, `SKIP_KIMODO=1`로 생략 �
 - **`No solution found ... no version of tqdm==4.67.3`** (사내 미러에 그 버전이 없음): soma-retargeter가 tqdm을 정확히 4.67.3으로 고정합니다.
   이 휠은 `wheels/extra/`에 들어 있고 setup.sh가 `--find-links`로 함께 제공합니다 (PyPI 원본과 같은 SHA256). 다른 패키지가 같은 식으로 없다고 나오면
   setup.sh 앞부분에 출력되는 uv 설정(`UV_*`, `uv.toml`)과 에러 전문을 알려 주세요. 작은 순수 Python 휠은 같은 폴더에 추가하면 됩니다.
-- **`Program ffmpeg not found`** (미리보기 렌더): 시스템 ffmpeg 없이 동작하도록 setup.sh가 `imageio-ffmpeg`(정적 ffmpeg 포함, `wheels/extra/`)를
-  `supermimic/.venv`에 설치하고, 미리보기 스크립트가 시스템 ffmpeg가 없으면 그것을 씁니다. 긴 클립은 앞 60초만 렌더합니다.
 - **Python 다운로드가 막힌 경우** (uv는 GitHub에서 Python 3.12/3.13을 받음): `UV_PYTHON_INSTALL_MIRROR=<미러>`를 주거나 python3.12, python3.13을 직접 설치하세요.
 
 ## 실행
