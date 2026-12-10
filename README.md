@@ -46,6 +46,12 @@ bash scripts/setup.sh
 `setup.sh`가 하는 일: uv 설치 → 서브모듈 받기 → SOMA 에셋 `git lfs pull` → 두 개의 uv 환경 생성
 (`soma-retargeter/.venv` Python 3.12, `supermimic/.venv` Python 3.13 + PyTorch + MuJoCo-Warp) → 동작 확인.
 
+### 설치 문제 해결
+- **`invalid peer certificate` (warp-lang 등 다운로드 실패)**: 연구실/회사 프록시가 TLS를 다시 서명하는 경우입니다.
+  스크립트는 이미 OS 인증서 저장소를 쓰도록 설정합니다 (`UV_SYSTEM_CERTS=true`). 그래도 실패하면 프록시 루트 인증서를
+  시스템에 설치하세요: `sudo cp <proxy-ca>.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates`
+  (또는 `export SSL_CERT_FILE=/path/to/ca-bundle.pem`). 시스템 시계(`date`)가 틀려도 같은 에러가 납니다.
+
 ## 실행
 
 ```bash

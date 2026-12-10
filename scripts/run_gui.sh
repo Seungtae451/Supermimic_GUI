@@ -3,4 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.local/bin:$PATH"
+# Use the OS certificate store, not uv's bundled one. Fixes "invalid peer certificate" behind lab/company
+# proxies that re-sign TLS (their CA is installed system-wide). UV_NATIVE_TLS is the name in older uv versions.
+export UV_SYSTEM_CERTS="${UV_SYSTEM_CERTS:-true}" UV_NATIVE_TLS="${UV_NATIVE_TLS:-1}"
 exec python3 supermimic_gui/supermimic_gui.py "$@"

@@ -5,6 +5,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
+# Use the OS certificate store, not uv's bundled one. Fixes "invalid peer certificate" behind lab/company
+# proxies that re-sign TLS (their CA is installed system-wide). UV_NATIVE_TLS is the name in older uv versions.
+export UV_SYSTEM_CERTS="${UV_SYSTEM_CERTS:-true}" UV_NATIVE_TLS="${UV_NATIVE_TLS:-1}"
 say() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 
 say "GPU / driver"
@@ -32,6 +35,20 @@ say "Upstream code (git submodules, pinned commits)"
 git submodule sync --recursive
 git submodule update --init --recursive
 git -C soma-retargeter lfs pull
+
+say "TLS check (PyPI and NVIDIA's package index, which serves warp-lang)"
+for url in https://pypi.org/simple/ https://pypi.nvidia.com/; do
+  if ! curl -sSfI --max-time 15 "$url" >/dev/null; then
+    cat <<MSG
+Cannot reach $url with a trusted certificate.
+ - Check the clock:  date   (a wrong date makes every certificate invalid)
+ - Behind a lab/company proxy: install its root CA into the system store, then re-run:
+     sudo cp <proxy-ca>.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates
+   or point uv at it:  export SSL_CERT_FILE=/path/to/proxy-ca-bundle.pem
+MSG
+    exit 1
+  fi
+done
 
 say "SOMA Retargeter environment (Python 3.12, Newton/Warp)"
 (cd soma-retargeter && uv sync)
