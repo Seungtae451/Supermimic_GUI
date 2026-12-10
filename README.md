@@ -69,6 +69,9 @@ Kimodo 환경 (`kimodo/.venv` Python 3.12 + PyTorch, `SKIP_KIMODO=1`로 생략 �
 - **`setuptools >= 77.0.0 requires packaging >= 24.2` / `cannot import packaging.licenses`** (soma-retargeter 빌드 실패):
   다른 Python 패키지가 빌드 환경에 섞인 경우입니다. 대개 ROS·conda가 설정한 `PYTHONPATH` 때문입니다. `setup.sh`가 `PYTHONPATH`를 무시하고
   빌드 도구 버전을 `scripts/build-constraints.txt`(packaging ≥ 24.2, setuptools ≥ 77)로 고정합니다. 사내 미러를 쓰면 미러에 packaging 24.2 이상이 있어야 합니다.
+- **`No solution found ... there is no version of <패키지>==<버전>`** (사내 미러가 PyPI보다 늦거나 일부 버전이 없음):
+  setup.sh가 설치 전에 고정 버전 전체를 지금 쓰는 인덱스에서 확인하고, 없는 것만 그보다 오래된 버전 중 가장 최신으로 바꿔 설치합니다
+  (`scripts/relax_pins.py`, 바꾼 목록을 출력). torch(CUDA 12 모드의 2.10.0)는 바꾸지 않으므로 그게 없으면 그 이름을 알려 줍니다.
 - **`No solution found ... no version of tqdm==4.67.3`** (사내 미러에 그 버전이 없음): soma-retargeter가 tqdm을 정확히 4.67.3으로 고정합니다.
   이 휠은 `wheels/extra/`에 들어 있고 setup.sh가 `--find-links`로 함께 제공합니다 (PyPI 원본과 같은 SHA256). 다른 패키지가 같은 식으로 없다고 나오면
   setup.sh 앞부분에 출력되는 uv 설정(`UV_*`, `uv.toml`)과 에러 전문을 알려 주세요. 작은 순수 Python 휠은 같은 폴더에 추가하면 됩니다.

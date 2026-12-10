@@ -118,6 +118,15 @@ for f in "${XDG_CONFIG_HOME:-$HOME/.config}/uv/uv.toml" /etc/uv/uv.toml; do [ -f
 url="${MIRROR:-https://pypi.org/simple/}"
 curl -sSfI --max-time 20 "$url" >/dev/null || curl -sSf --max-time 20 -o /dev/null "$url" || { tls_help "$url"; exit 1; }
 echo "ok  $url"
+INDEX_ARGS=()
+[ -n "$MIRROR" ] && INDEX_ARGS+=(--index-url "$MIRROR")
+# A company mirror often lags behind PyPI. Any pinned version that the index (and wheels/extra) does not have is
+# relaxed to the newest older version it does have; see scripts/relax_pins.py. The list is printed.
+relax() {  # relax <constraints> <overrides> <python> [packages that must stay exact...]
+  local c="$1" o="$2" py="$3"; shift 3
+  python3 "$ROOT/scripts/relax_pins.py" --cons "$c" --overrides "$o" --python "$py" --uv "$(command -v uv)" --keep "$@" \
+    -- --find-links "$EXTRA_WHEELS" "${INDEX_ARGS[@]}"
+}
 
 # make_env <project dir> <python version> <editable paths...>
 # Exact versions from the project's uv.lock (as constraints), warp-lang from the local wheel.
@@ -134,14 +143,15 @@ make_env() {
   if [ "${SUPERMIMIC_CUDA:-cu13}" = "cu12" ] && grep -q '^torch==' "$cons"; then
     grep -vE '^(torch==|triton==|nvidia-|cuda-)' "$cons" > "$cons.2" && mv "$cons.2" "$cons"
     echo "torch==2.10.0" > "$ov"
-    extra=(--override "$ov")
   fi
+  relax "$cons" "$ov" "$py" torch || die "Some pinned packages are not available from the package index (see above)."
+  [ -s "$ov" ] && extra=(--override "$ov")
   local flavor="${SUPERMIMIC_CUDA:-cu13}"
   if [ -d "$dir/.venv" ] && [ "$(cat "$dir/.venv/.cuda_flavor" 2>/dev/null)" != "$flavor" ]; then
     echo "Rebuilding $dir/.venv for $flavor"; rm -rf "$dir/.venv"
   fi
   (cd "$dir" && uv venv --allow-existing -p "$py" .venv && echo "$flavor" > .venv/.cuda_flavor \
-    && VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources -c "$cons" -b "$BUILD_CONS" --find-links "$EXTRA_WHEELS" "${extra[@]}" ${MIRROR:+--index-url "$MIRROR"} \
+    && VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources -c "$cons" -b "$BUILD_CONS" --find-links "$EXTRA_WHEELS" "${extra[@]}" "${INDEX_ARGS[@]}" \
          "$WARP" "${edit[@]}")
   rm -f "$cons" "$ov"
 }
@@ -152,7 +162,7 @@ make_env soma-retargeter 3.12 .
 say "SuperMimic + mjlab environment (Python 3.13, PyTorch, MuJoCo-Warp)"
 make_env supermimic 3.13 ../mjlab_research .
 # h5py: reads the HOLD dataset's G1 trajectories (.h5) for "HOLD -> 학습 데이터" in the GUI.
-(cd supermimic && VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources ${MIRROR:+--index-url "$MIRROR"} "h5py>=3.10")
+(cd supermimic && VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources "${INDEX_ARGS[@]}" "h5py>=3.10")
 
 if [ "${SKIP_KIMODO:-0}" != "1" ]; then
   say "Kimodo environment (Python 3.12, PyTorch; NVIDIA text-to-motion)"
@@ -163,10 +173,14 @@ if [ "${SKIP_KIMODO:-0}" != "1" ]; then
   if [ -d kimodo/.venv ] && [ "$(cat kimodo/.venv/.cuda_flavor 2>/dev/null)" != "$kflavor" ]; then
     echo "Rebuilding kimodo/.venv for $kflavor"; rm -rf kimodo/.venv
   fi
+  kcons="$(mktemp)"; kov="$(mktemp)"; cp scripts/kimodo-constraints.txt "$kcons"
+  relax "$kcons" "$kov" 3.12 || die "Some pinned Kimodo packages are not available from the package index (see above)."
+  kextra=(); [ -s "$kov" ] && kextra=(--override "$kov")
   (cd kimodo && uv venv --allow-existing -p 3.12 .venv && echo "$kflavor" > .venv/.cuda_flavor \
     && SKIP_MOTION_CORRECTION_IN_SETUP=1 VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources \
-         -c "$ROOT/scripts/kimodo-constraints.txt" -b "$BUILD_CONS" --find-links "$EXTRA_WHEELS" ${MIRROR:+--index-url "$MIRROR"} \
+         -c "$kcons" "${kextra[@]}" -b "$BUILD_CONS" --find-links "$EXTRA_WHEELS" "${INDEX_ARGS[@]}" \
          "$KTORCH" -e . "$ROOT/wheels/motion_correction-1.0.0-cp312-cp312-linux_x86_64.whl")
+  rm -f "$kcons" "$kov"
 fi
 
 say "Folders"
