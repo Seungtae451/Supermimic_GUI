@@ -49,6 +49,15 @@ Cannot reach $1 with a trusted certificate.
 MSG
 }
 
+# A PYTHONPATH from ROS / conda / another project leaks old packages (e.g. packaging < 24.2) into the
+# isolated build environments and the venvs ("setuptools >= 77.0.0 requires packaging >= 24.2"). Ignore it here.
+if [ -n "${PYTHONPATH:-}" ] || [ -n "${PYTHONHOME:-}" ]; then
+  echo "Ignoring PYTHONPATH=${PYTHONPATH:-} PYTHONHOME=${PYTHONHOME:-} for this setup (it leaks other Python packages into the build)."
+  unset PYTHONPATH PYTHONHOME
+fi
+unset PIP_NO_BUILD_ISOLATION UV_NO_BUILD_ISOLATION
+BUILD_CONS="$ROOT/scripts/build-constraints.txt"
+
 say "GPU / driver"
 if command -v nvidia-smi >/dev/null; then
   nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
@@ -126,7 +135,7 @@ make_env() {
     echo "Rebuilding $dir/.venv for $flavor"; rm -rf "$dir/.venv"
   fi
   (cd "$dir" && uv venv --allow-existing -p "$py" .venv && echo "$flavor" > .venv/.cuda_flavor \
-    && VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources -c "$cons" "${extra[@]}" ${MIRROR:+--index-url "$MIRROR"} \
+    && VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources -c "$cons" -b "$BUILD_CONS" "${extra[@]}" ${MIRROR:+--index-url "$MIRROR"} \
          "$WARP" "${edit[@]}")
   rm -f "$cons" "$ov"
 }
@@ -150,7 +159,7 @@ if [ "${SKIP_KIMODO:-0}" != "1" ]; then
   fi
   (cd kimodo && uv venv --allow-existing -p 3.12 .venv && echo "$kflavor" > .venv/.cuda_flavor \
     && SKIP_MOTION_CORRECTION_IN_SETUP=1 VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources \
-         -c "$ROOT/scripts/kimodo-constraints.txt" ${MIRROR:+--index-url "$MIRROR"} \
+         -c "$ROOT/scripts/kimodo-constraints.txt" -b "$BUILD_CONS" ${MIRROR:+--index-url "$MIRROR"} \
          "$KTORCH" -e . "$ROOT/wheels/motion_correction-1.0.0-cp312-cp312-linux_x86_64.whl")
 fi
 

@@ -66,6 +66,9 @@ Kimodo 환경 (`kimodo/.venv` Python 3.12 + PyTorch, `SKIP_KIMODO=1`로 생략 �
 - **`invalid peer certificate`**: 스크립트는 OS 인증서 저장소를 사용합니다 (`UV_SYSTEM_CERTS=true`). 사내 루트 인증서가 시스템에 없으면
   `sudo cp <사내CA>.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates` 또는
   `SSL_CERT_FILE=/path/to/ca-bundle.pem bash scripts/setup.sh`. 시스템 시계(`date`)가 틀려도 같은 에러가 납니다.
+- **`setuptools >= 77.0.0 requires packaging >= 24.2` / `cannot import packaging.licenses`** (soma-retargeter 빌드 실패):
+  다른 Python 패키지가 빌드 환경에 섞인 경우입니다. 대개 ROS·conda가 설정한 `PYTHONPATH` 때문입니다. `setup.sh`가 `PYTHONPATH`를 무시하고
+  빌드 도구 버전을 `scripts/build-constraints.txt`(packaging ≥ 24.2, setuptools ≥ 77)로 고정합니다. 사내 미러를 쓰면 미러에 packaging 24.2 이상이 있어야 합니다.
 - **Python 다운로드가 막힌 경우** (uv는 GitHub에서 Python 3.12/3.13을 받음): `UV_PYTHON_INSTALL_MIRROR=<미러>`를 주거나 python3.12, python3.13을 직접 설치하세요.
 
 ## 실행

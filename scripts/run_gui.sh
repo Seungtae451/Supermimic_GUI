@@ -9,4 +9,6 @@ export UV_SYSTEM_CERTS="${UV_SYSTEM_CERTS:-true}"
 uv help 2>/dev/null | grep -q -- --system-certs || export UV_NATIVE_TLS=1  # name in uv < 0.9
 # setup.sh already built both environments; never re-sync them from the network while the GUI runs.
 export UV_NO_SYNC=1
+# ROS / conda PYTHONPATH would leak foreign packages into the SOMA / SuperMimic / Kimodo environments.
+[ "${SUPERMIMIC_KEEP_PYTHONPATH:-0}" = "1" ] || unset PYTHONPATH PYTHONHOME
 exec python3 supermimic_gui/supermimic_gui.py "$@"
