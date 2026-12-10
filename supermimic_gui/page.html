@@ -75,6 +75,9 @@ canvas{width:100%;display:block}
 .state.running{color:var(--warn);border-color:#6b5320}.state.done{color:var(--ok);border-color:#235a45}.state.failed{color:var(--bad);border-color:#5b2b32}
 .spin{display:inline-block;width:12px;height:12px;border:2px solid #fff4;border-top-color:#fff;border-radius:50%;animation:s .8s linear infinite;vertical-align:-2px;margin-right:6px}
 @keyframes s{to{transform:rotate(1turn)}}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chips button{font-size:12px;padding:4px 10px;border-radius:99px}
+textarea{width:100%;resize:vertical}
+.ex{color:var(--mute);font-size:12px;margin:2px 0 0}
 .hide{display:none!important}
 @media(max-width:1200px){main{grid-template-columns:250px minmax(0,1fr) 320px}}
 </style></head>
@@ -83,6 +86,7 @@ canvas{width:100%;display:block}
  <h1>SuperMimic <b>Trainer</b></h1>
  <select id="robot" title="Robot"></select>
  <div class="tabs">
+  <button class="tab" data-tab="gen"><span class="n">0</span>동작 생성<i class="busy"></i></button>
   <button class="tab on" data-tab="retarget"><span class="n">1</span>리타게팅<i class="busy"></i></button>
   <button class="tab" data-tab="train"><span class="n">2</span>학습<i class="busy"></i></button>
   <button class="tab" data-tab="sim"><span class="n">3</span>시뮬레이션<i class="busy"></i></button>
@@ -91,6 +95,50 @@ canvas{width:100%;display:block}
  <span class="pill" id="envpill"><i></i>환경</span>
  <div id="toast"></div>
 </header>
+
+<!-- 0. Motion generation (Kimodo) -->
+<main id="tab-gen" class="hide">
+ <aside>
+  <div class="h"><span>생성한 모션 (Kimodo)</span><span class="r" id="gcount"></span></div>
+  <div class="tools"><button id="greload">새로고침</button><button id="gtoret" title="선택한 생성 모션을 리타게팅 탭에서 엽니다">리타게팅 탭으로</button></div>
+  <div class="list" id="glist"></div>
+ </aside>
+ <div class="center">
+  <div class="card" id="gcard" style="flex:1;min-height:200px;overflow:auto">
+   <div class="ttl"><b id="gtitle">텍스트로 사람 동작 만들기</b></div>
+   <div id="gbody" class="note" style="font-size:13px">
+    오른쪽에 영어로 동작을 설명하면 NVIDIA <b>Kimodo</b>가 SOMA 스켈레톤 BVH를 만듭니다. 결과는
+    <code>Data/human_soma_data/kimodo/</code> 에 저장되고 <b>1 리타게팅</b> 목록에 바로 나타납니다.<br><br>
+    <b>잘 되는 프롬프트</b>: 한 문장에 한 동작, 현재형, 주어는 "A person". 마침표로 문장을 나누면 순서대로 이어집니다
+    (길이도 공백으로 나눠 문장별로 줄 수 있습니다. 예: <code>4 3</code>).
+    <div class="chips" id="gexamples" style="margin-top:10px"></div>
+   </div>
+  </div>
+  <div class="logbar"><span>로그</span><span class="state" id="gstate">idle</span><span style="flex:1"></span><button id="gstop" class="danger" disabled>중지</button></div>
+  <div class="log" id="glog"></div>
+ </div>
+ <section class="side">
+  <div class="h"><span>새 동작 생성</span></div>
+  <div class="box">
+   <label class="field"><span>이름</span><input id="gname" placeholder="비우면 자동 (kimodo_날짜)" spellcheck="false"></label>
+   <div class="field" style="grid-template-columns:1fr"><span>동작 설명 (영어)</span><textarea id="gprompt" rows="4" spellcheck="false" placeholder="A person walks forward and waves with the right hand."></textarea></div>
+   <div class="row2"><label class="field" style="grid-template-columns:60px 1fr"><span>길이(초)</span><input id="gdur" value="5" title="공백으로 나눠 문장별 길이 지정 가능 (예: 4 3)"></label>
+    <label class="field" style="grid-template-columns:50px 1fr"><span>샘플</span><input id="gn" type="number" min="1" max="16" value="2" title="같은 설명으로 여러 버전 생성"></label></div>
+   <div class="row2"><label class="field" style="grid-template-columns:60px 1fr"><span>Seed</span><input id="gseed" type="number" placeholder="랜덤"></label>
+    <label class="field" style="grid-template-columns:50px 1fr"><span>Steps</span><input id="gsteps" type="number" min="10" max="1000" value="100"></label></div>
+   <label class="field"><span>모델</span><select id="gmodel"></select></label>
+   <label class="chk"><input type="checkbox" id="gauto" checked> 생성 후 바로 리타게팅 (G1)</label>
+   <label class="chk" title="학습 중이라 GPU 메모리가 부족할 때. 느리지만 VRAM 3 GB 이하"><input type="checkbox" id="gcpu"> 텍스트 인코더를 CPU에서 실행</label>
+   <label class="chk"><input type="checkbox" id="gnopost"> 발 미끄러짐 후처리 끄기</label>
+  </div>
+  <div class="h"><span>Hugging Face 토큰</span><span class="r" id="hfstate"></span></div>
+  <div class="box">
+   <div class="note">Kimodo의 텍스트 인코더는 <b>Meta-Llama-3-8B-Instruct</b>(승인 필요 모델)를 씁니다. 그 모델 페이지에서 라이선스에 동의한 계정의 <b>read 토큰</b>이 필요합니다. 첫 실행 때 약 16 GB를 내려받습니다.</div>
+   <div class="row2"><input id="hftoken" type="password" placeholder="hf_..." autocomplete="off" spellcheck="false"><button id="hfsave" style="flex:none">저장</button></div>
+  </div>
+  <div class="actions"><button id="gstart" class="primary wide">동작 생성</button></div>
+ </section>
+</main>
 
 <!-- 1. Retargeting -->
 <main id="tab-retarget">
@@ -193,7 +241,7 @@ const $=id=>document.getElementById(id);
 const el=(t,p={},k=[])=>{const n=Object.assign(document.createElement(t),p);n.append(...k);return n};
 const COLORS=['#5b9dff','#3fb68b','#e5a93d','#c678dd','#ef6a6a','#4fd1d9','#f08c4a','#a3d35f'];
 const S={tab:'retarget',robot:'unitree_g1',robots:{},env:{},bvh:[],bsel:new Set(),bcur:null,motions:[],msel:new Set(),
- runs:[],trun:null,srun:null,jobs:{retarget:{since:0,state:'idle'},train:{since:0,state:'idle'},play:{since:0,state:'idle'}},
+ runs:[],trun:null,srun:null,gcur:null,jobs:{kimodo:{since:0,state:'idle'},retarget:{since:0,state:'idle'},train:{since:0,state:'idle'},play:{since:0,state:'idle'}},
  metrics:null,lastPlayState:null};
 function toast(msg,kind=''){const t=$('toast');t.textContent=msg;t.title=msg;t.className=kind}
 async function api(path,body){
@@ -207,14 +255,15 @@ const fmtN=x=>x==null?'–':Math.abs(x)>=1000?x.toLocaleString():(+x).toPrecisio
 // ---------------- header / tabs
 document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
 function setTab(t){S.tab=t;document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
-  ['retarget','train','sim'].forEach(x=>$('tab-'+x).classList.toggle('hide',x!==t));
+  ['gen','retarget','train','sim'].forEach(x=>$('tab-'+x).classList.toggle('hide',x!==t));
   localStorage.tab=t;
-  if(t==='retarget')loadBvh();if(t==='train'){loadMotions();loadRuns()}if(t==='sim')loadRuns();
+  if(t==='retarget'||t==='gen')loadBvh();if(t==='train'){loadMotions();loadRuns()}if(t==='sim')loadRuns();
   if(t==='train')requestAnimationFrame(drawMetrics)}
 async function boot(){
   const st=await api('/api/state');S.robots=st.robots;S.env=st.env;
   $('robot').replaceChildren(...Object.entries(st.robots).map(([k,v])=>new Option(v.label,k)));
   S.robot=st.robots[localStorage.robot]?localStorage.robot:Object.keys(st.robots)[0];$('robot').value=S.robot;
+  $('gmodel').replaceChildren(...Object.entries(st.kimodo_models||{}).map(([k,v])=>new Option(v,k)));
   renderEnv();fillTasks();
   setTab(localStorage.tab||'retarget');
   pollJobs();setInterval(pollJobs,1500);setInterval(()=>{if(S.tab==='train'){loadRuns(true);loadMetrics()}},5000);
@@ -227,11 +276,12 @@ function renderEnv(){const e=S.env,g=$('gpupill');
   const miss=[];if(!e.uv)miss.push('uv');if(!e.soma)miss.push('soma-retargeter');else if(!e.soma_lfs)miss.push('SOMA git-lfs 에셋');
   if(!e.supermimic)miss.push('supermimic/mjlab');if(!e.soma_env)miss.push('SOMA 환경');if(!e.supermimic_env)miss.push('SuperMimic 환경');
   const p=$('envpill');p.className='pill '+(miss.length?'warn':'ok');p.lastChild.textContent=miss.length?' 설치 필요':' 환경 준비됨';
-  p.title=miss.length?'scripts/setup.sh 를 실행하세요. 부족: '+miss.join(', '):'uv, SOMA Retargeter, SuperMimic 환경 확인됨'}
+  p.title=miss.length?'scripts/setup.sh 를 실행하세요. 부족: '+miss.join(', '):'uv, SOMA Retargeter, SuperMimic 환경 확인됨';
+  const h=$('hfstate');h.textContent=!e.kimodo_env?'Kimodo 환경 없음 (setup.sh)':e.hf_token?'저장됨 ✓':'없음';h.style.color=e.kimodo_env&&e.hf_token?'var(--ok)':'var(--warn)'}
 
 // ---------------- jobs / logs
-const LOGS={retarget:'rlog',train:'tlog',play:'slog'},STATES={retarget:'rstate',train:'tstate',play:'sstate'},STOPS={retarget:'rstop',train:'tstop',play:'sstop'};
-const TABOF={retarget:'retarget',train:'train',play:'sim'};
+const LOGS={kimodo:'glog',retarget:'rlog',train:'tlog',play:'slog'},STATES={kimodo:'gstate',retarget:'rstate',train:'tstate',play:'sstate'},STOPS={kimodo:'gstop',retarget:'rstop',train:'tstop',play:'sstop'};
+const TABOF={kimodo:'gen',retarget:'retarget',train:'train',play:'sim'};
 async function pollJobs(){for(const kind of Object.keys(LOGS)){try{
   const j=S.jobs[kind],r=await api(`/api/job?kind=${kind}&since=${j.since}`);
   if(r.count<j.since){j.since=0;$(LOGS[kind]).textContent='';continue}
@@ -246,15 +296,16 @@ async function pollJobs(){for(const kind of Object.keys(LOGS)){try{
  }catch(e){}}}
 function appendLog(kind,lines){const box=$(LOGS[kind]),stick=box.scrollTop+box.clientHeight>=box.scrollHeight-30;
   const frag=document.createDocumentFragment();
-  for(const l of lines){const d=el('div',{textContent:l});if(/error|traceback|failed/i.test(l))d.className='e';else if(l.startsWith('$ ')||l.startsWith('[GUI]'))d.className='c';frag.append(d)}
+  for(const l of lines){const d=el('div',{textContent:l});if(/error|traceback|failed/i.test(l)&&!/\b0 failed\b/.test(l))d.className='e';else if(l.startsWith('$ ')||l.startsWith('[GUI]'))d.className='c';frag.append(d)}
   box.append(frag);while(box.childNodes.length>3000)box.firstChild.remove();if(stick)box.scrollTop=box.scrollHeight}
-function jobEnded(kind,r){const ok=r.state==='done';toast(`${{retarget:'리타게팅',train:'학습',play:'시뮬레이션'}[kind]} ${ok?'완료':r.state}`,ok?'good':'err');
-  if(kind==='retarget'){loadBvh();if(S.bcur)showBvh(S.bcur)}if(kind==='train')loadRuns()}
+function jobEnded(kind,r){const ok=r.state==='done';toast(`${{kimodo:'동작 생성',retarget:'리타게팅',train:'학습',play:'시뮬레이션'}[kind]} ${ok?'완료':r.state}`,ok?'good':'err');
+  if(kind==='kimodo'){loadBvh();if(ok&&(r.meta||{}).auto_retarget&&r.meta.rels)autoRetarget(r.meta.rels)}
+  if(kind==='retarget')loadBvh().then(()=>{if(S.bcur)showBvh(S.bcur)});if(kind==='train')loadRuns()}
 for(const k of Object.keys(STOPS))$(STOPS[k]).onclick=async()=>{try{await api('/api/stop',{kind:k});toast('중지 요청을 보냈습니다')}catch(e){toast(e.message,'err')}};
 
 // ---------------- 1. retargeting
 async function loadBvh(){try{S.bvh=(await api(`/api/bvh?robot=${q(S.robot)}`)).files;renderBvh()}catch(e){toast(e.message,'err')}}
-function renderBvh(){const L=$('bvhlist');L.replaceChildren();
+function renderBvh(){renderGen();const L=$('bvhlist');L.replaceChildren();
   $('bvhcount').textContent=S.bvh.length?`${S.bvh.filter(b=>b.npz).length}/${S.bvh.length} 완료`:'';
   if(!S.bvh.length){L.append(el('div',{className:'empty',innerHTML:'BVH 파일이 없습니다.<br><code>Data/human_soma_data/</code> 에 SOMA 스켈레톤 BVH를 넣거나 <b>예제 가져오기</b>를 누르세요.'}));return}
   for(const b of S.bvh){const cb=el('input',{type:'checkbox',checked:S.bsel.has(b.rel)});
@@ -375,6 +426,35 @@ function playStatus(r){const meta=r.meta||{};
   else if(r.state==='running'&&meta.viewer==='native'){$('smsg').firstElementChild.innerHTML='<h2>MuJoCo 창에서 재생 중</h2>데스크톱에 열린 MuJoCo 뷰어 창을 확인하세요.'}
   else if(r.state!=='running'){f.classList.add('hide');f.removeAttribute('src');open.classList.add('hide');$('smsg').classList.remove('hide');
     if(r.state!=='idle')$('smsg').firstElementChild.innerHTML=`<h2>시뮬레이션 ${r.state==='failed'?'실패':'종료'}</h2>${r.state==='failed'?'아래 로그를 확인하세요.':'다시 시작하려면 <b>시뮬레이션 시작</b>을 누르세요.'}`}}
+
+// ---------------- 0. motion generation (Kimodo)
+const EXAMPLES=['A person walks forward and waves with the right hand.','A person jogs in place, then jumps up.',
+ 'A person picks up a box from the floor and puts it on a table.','A person does a hip hop dance.',
+ 'A person kicks with the right leg.','A person squats down and stands up.'];
+$('gexamples').replaceChildren(...EXAMPLES.map(t=>{const b=el('button',{textContent:t});b.onclick=()=>{$('gprompt').value=t;$('gprompt').focus()};return b}));
+function renderGen(){const L=$('glist');L.replaceChildren();const gen=S.bvh.filter(b=>b.rel.startsWith('kimodo/'));
+  $('gcount').textContent=gen.length?`${gen.length}개`:'';
+  if(!gen.length){L.append(el('div',{className:'empty',innerHTML:'아직 생성한 모션이 없습니다.<br>오른쪽에서 동작을 설명하고 <b>동작 생성</b>을 누르세요.'}));return}
+  for(const b of gen){const it=el('div',{className:'item nochk'+(S.gcur===b.rel?' on':''),title:b.prompt||b.rel},[
+    el('i',{className:'dot '+(b.npz?'g':b.csv?'y':'')}),el('span',{className:'n',textContent:b.rel.slice(7)}),el('span',{className:'t',textContent:b.duration!=null?fmtDur(b.duration):''})]);
+    it.onclick=()=>{S.gcur=b.rel;renderGen();showGen(b)};L.append(it)}}
+function showGen(b){$('gtitle').textContent=b.rel.slice(7);
+  $('gbody').replaceChildren(el('div',{className:'kv'},[['프롬프트',b.prompt||'–'],['길이',b.duration!=null?`${fmtDur(b.duration)} · ${b.frames} frames · ${b.fps} fps`:'–'],
+    ['리타게팅',b.npz?'완료 (학습 데이터 준비됨)':b.csv?'CSV만 있음':'아직 안 함'],['파일','Data/human_soma_data/'+b.rel+'.bvh']].flatMap(([k,v])=>[el('span',{textContent:k}),el('b',{textContent:v})])))}
+$('greload').onclick=loadBvh;
+$('gtoret').onclick=()=>{if(S.gcur){S.bsel.add(S.gcur);setTab('retarget');showBvh(S.gcur)}else setTab('retarget')};
+$('hfsave').onclick=async()=>{try{await api('/api/hf_token',{token:$('hftoken').value});$('hftoken').value='';toast('Hugging Face 토큰을 저장했습니다','good');
+  S.env=(await api('/api/state')).env;renderEnv()}catch(e){toast(e.message,'err')}};
+$('gstart').onclick=async()=>{const body={name:$('gname').value,prompt:$('gprompt').value,duration:$('gdur').value.trim(),num_samples:+$('gn').value,
+  seed:$('gseed').value,steps:+$('gsteps').value,model:$('gmodel').value,text_encoder_cpu:$('gcpu').checked,no_postprocess:$('gnopost').checked,auto_retarget:$('gauto').checked};
+  if(!S.env.hf_token&&!confirmNoToken())return;
+  try{const r=await api('/api/kimodo',body);$('glog').textContent='';S.jobs.kimodo.since=0;
+    toast(`생성 시작: ${r.meta.name} (${r.meta.rels.length}개). 첫 실행은 모델 다운로드 때문에 오래 걸립니다`,'good')}catch(e){toast(e.message,'err')}};
+function confirmNoToken(){toast('먼저 Hugging Face 토큰을 저장하세요','err');$('hftoken').focus();return false}
+async function autoRetarget(rels){
+  try{await api('/api/retarget',{...rparams(),rels,previews:Math.min(3,rels.length)});rels.forEach(r=>S.bsel.add(r));
+    $('rlog').textContent='';S.jobs.retarget.since=0;toast(`생성한 ${rels.length}개 모션 리타게팅 시작`,'good');setTab('retarget');S.bcur=rels[0]}
+  catch(e){toast('자동 리타게팅 실패: '+e.message,'err')}}
 boot().catch(e=>toast(e.message,'err'));
 </script>
 </body></html>

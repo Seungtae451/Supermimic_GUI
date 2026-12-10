@@ -11,6 +11,9 @@
 # NVIDIA driver older than 580 (e.g. 550 / CUDA 12.4): SUPERMIMIC_CUDA=cu12 is picked automatically. It installs CUDA 12 builds
 #   (torch 2.10.0 with its CUDA 12.8 runtime as pip wheels, warp-lang 1.19.0+cu12 from wheels/). The CUDA runtime
 #   lives only inside the .venv folders; the system CUDA and the driver are never touched. SUPERMIMIC_CUDA=cu13 forces the default.
+# Kimodo (text -> motion, tab "0 동작 생성") gets its own kimodo/.venv. Skip it with SKIP_KIMODO=1.
+#   Its post-processing C++ module is vendored as wheels/motion_correction-*.whl (built for glibc >= 2.27),
+#   so no compiler, CMake or GitLab download is needed here.
 # Optional, if GitHub release downloads (uv's managed Python builds) are blocked:
 #   UV_PYTHON_INSTALL_MIRROR=<mirror of python-build-standalone releases>   (or install python3.12/3.13 yourself)
 #
@@ -134,8 +137,23 @@ make_env soma-retargeter 3.12 .
 say "SuperMimic + mjlab environment (Python 3.13, PyTorch, MuJoCo-Warp)"
 make_env supermimic 3.13 ../mjlab_research .
 
+if [ "${SKIP_KIMODO:-0}" != "1" ]; then
+  say "Kimodo environment (Python 3.12, PyTorch; NVIDIA text-to-motion)"
+  # No upstream uv.lock: versions are pinned by scripts/kimodo-constraints.txt (a freeze of a tested env).
+  # torch: 2.10.0 (CUDA 12.8 wheels) in cu12 mode, otherwise the newest PyPI build. CUDA libs stay inside kimodo/.venv.
+  KTORCH="torch"; [ "${SUPERMIMIC_CUDA:-cu13}" = "cu12" ] && KTORCH="torch==2.10.0"
+  kflavor="${SUPERMIMIC_CUDA:-cu13}"
+  if [ -d kimodo/.venv ] && [ "$(cat kimodo/.venv/.cuda_flavor 2>/dev/null)" != "$kflavor" ]; then
+    echo "Rebuilding kimodo/.venv for $kflavor"; rm -rf kimodo/.venv
+  fi
+  (cd kimodo && uv venv --allow-existing -p 3.12 .venv && echo "$kflavor" > .venv/.cuda_flavor \
+    && SKIP_MOTION_CORRECTION_IN_SETUP=1 VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources \
+         -c "$ROOT/scripts/kimodo-constraints.txt" ${MIRROR:+--index-url "$MIRROR"} \
+         "$KTORCH" -e . "$ROOT/wheels/motion_correction-1.0.0-cp312-cp312-linux_x86_64.whl")
+fi
+
 say "Folders"
-mkdir -p Data/human_soma_data Data/robot_data runs
+mkdir -p Data/human_soma_data/kimodo Data/robot_data runs
 mkdir -p urdf/unitree_g1
 cp -r soma-retargeter/soma_retargeter/assets/robotics/unitree/g1/desc/. urdf/unitree_g1/
 echo "G1 robot description copied to urdf/unitree_g1/ (reference copy; tools read the upstream files)."
@@ -154,6 +172,14 @@ wp.init()
 print("warp", wp.__version__, "| CUDA devices:", [str(d) for d in wp.get_cuda_devices()] or "none")
 PY
 soma-retargeter/.venv/bin/python -c "import newton, warp; print('newton', newton.__version__, '| warp', warp.__version__)"
+if [ -x kimodo/.venv/bin/python ]; then
+  kimodo/.venv/bin/python -W ignore - <<'PY'
+import torch, kimodo, motion_correction._motion_correction  # noqa: F401
+from huggingface_hub import get_token
+print("kimodo ok | torch", torch.__version__, "| CUDA available:", torch.cuda.is_available(),
+      "| Hugging Face token:", "found" if get_token() else "missing (save it in the GUI, tab 0)")
+PY
+fi
 python3 supermimic_gui/supermimic_gui.py --selftest
 
 say "Done. Start the GUI with:  bash scripts/run_gui.sh"
