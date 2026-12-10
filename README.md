@@ -3,6 +3,8 @@
 텍스트로 사람 동작을 만들고(**Kimodo**), SOMA 사람 모션을 로봇에 리타게팅하고, 그 데이터로 **SuperMimic**을 학습한 뒤, 시뮬레이션에서 정책이 동작을 따라 하는 모습을 보는 GUI입니다.
 디자인은 [subtask_labeling_gui](https://github.com/Seungtae451/subtask_labeling_gui)와 같은 스타일(로컬 브라우저 앱, 다크 테마, 3단 레이아웃)입니다.
 
+**처음 쓰는 분은 [사용자 매뉴얼](docs/MANUAL.md)을 보세요** (설치, 탭별 사용법, 문제 해결).
+
 현재 로봇: **Unitree G1 (29 DoF)**. 로봇 설정은 분리되어 있어 RB-Y1 등은 나중에 추가합니다 (아래 "로봇 추가").
 
 | 0 동작 생성 (Kimodo) | 1 리타게팅 | 2 학습 |
@@ -39,10 +41,10 @@ Supermimic_GUI/
 
 ## 설치 (RTX 4090 PC, Linux)
 
-필요: NVIDIA 드라이버 525 이상 (580 미만이면 자동으로 CUDA 12 빌드 사용, 아래 참고), `git`, `git-lfs`, 인터넷 (설치할 때만). CUDA Toolkit은 따로 필요 없습니다.
+필요: NVIDIA 드라이버 525 이상 (580 미만이면 자동으로 CUDA 12 빌드 사용, 아래 참고), `git`, `git-lfs`, `ffmpeg` (미리보기 영상), 인터넷 (설치할 때만). CUDA Toolkit은 따로 필요 없습니다.
 
 ```bash
-sudo apt-get install -y git git-lfs
+sudo apt-get install -y git git-lfs ffmpeg
 git clone --recursive https://github.com/Seungtae451/Supermimic_GUI.git
 cd Supermimic_GUI
 bash scripts/setup.sh
