@@ -46,11 +46,17 @@ bash scripts/setup.sh
 `setup.sh`가 하는 일: uv 설치 → 서브모듈 받기 → SOMA 에셋 `git lfs pull` → 두 개의 uv 환경 생성
 (`soma-retargeter/.venv` Python 3.12, `supermimic/.venv` Python 3.13 + PyTorch + MuJoCo-Warp) → 동작 확인.
 
-### 설치 문제 해결
-- **`invalid peer certificate` (warp-lang 등 다운로드 실패)**: 연구실/회사 프록시가 TLS를 다시 서명하는 경우입니다.
-  스크립트는 이미 OS 인증서 저장소를 쓰도록 설정합니다 (`UV_SYSTEM_CERTS=true`). 그래도 실패하면 프록시 루트 인증서를
-  시스템에 설치하세요: `sudo cp <proxy-ca>.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates`
-  (또는 `export SSL_CERT_FILE=/path/to/ca-bundle.pem`). 시스템 시계(`date`)가 틀려도 같은 에러가 납니다.
+### 설치 문제 해결 (회사/연구실 네트워크)
+- **사내 PyPI 미러가 있는 경우** (Nexus, Artifactory 등): 미러 주소를 주고 실행하면 모든 패키지를 미러에서만 받습니다.
+  ```bash
+  PYPI_MIRROR=https://<미러주소>/.../simple bash scripts/setup.sh
+  ```
+  warp-lang은 원래 NVIDIA 서버(pypi.nvidia.com)에서 받도록 고정돼 있는데, 미러 모드에서는 PyPI에도 올라와 있는 같은 패키지를 미러에서 받습니다.
+  이때는 lockfile 대신 허용 범위 안의 최신 버전이 설치됩니다.
+- **`invalid peer certificate`**: 스크립트는 OS 인증서 저장소를 사용합니다 (`UV_SYSTEM_CERTS=true`). 사내 루트 인증서가 시스템에 없으면
+  `sudo cp <사내CA>.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates` 또는
+  `SSL_CERT_FILE=/path/to/ca-bundle.pem bash scripts/setup.sh`. 시스템 시계(`date`)가 틀려도 같은 에러가 납니다.
+- **Python 다운로드가 막힌 경우** (uv는 GitHub에서 Python 3.12/3.13을 받음): `UV_PYTHON_INSTALL_MIRROR=<미러>`를 주거나 python3.12, python3.13을 직접 설치하세요.
 
 ## 실행
 
