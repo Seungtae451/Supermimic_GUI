@@ -11,10 +11,10 @@
 # Optional, if GitHub release downloads (uv's managed Python builds) are blocked:
 #   UV_PYTHON_INSTALL_MIRROR=<mirror of python-build-standalone releases>   (or install python3.12/3.13 yourself)
 #
-# Without PYPI_MIRROR the pinned lockfiles are used (uv sync: pypi.org, pypi.nvidia.com for warp-lang).
-# With PYPI_MIRROR everything comes from the mirror alone (uv pip install --no-sources): the same packages
-# resolve there, including warp-lang (also published on pypi.org), but versions are the newest allowed
-# by the projects' constraints rather than the exact lockfile pins.
+# warp-lang (142 MB, normally from pypi.nvidia.com) is vendored in wheels/ as two <100 MB parts and checked
+# against SHA256SUMS (same hash as the upstream lockfile). Both environments are built with
+# `uv pip install --no-sources`, pinned to the exact versions of each upstream uv.lock (exported as
+# constraints), with warp-lang taken from that local wheel. Everything else comes from PyPI or PYPI_MIRROR.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
@@ -23,7 +23,7 @@ die() { printf '\n\033[1;31m%s\033[0m\n' "$*"; exit 1; }
 
 # Use the OS certificate store, not uv's bundled one (fixes "invalid peer certificate" behind proxies whose CA
 # is installed system-wide). UV_NATIVE_TLS is the same switch in older uv versions.
-export UV_SYSTEM_CERTS="${UV_SYSTEM_CERTS:-true}" UV_NATIVE_TLS="${UV_NATIVE_TLS:-1}"
+export UV_SYSTEM_CERTS="${UV_SYSTEM_CERTS:-true}"
 MIRROR="${PYPI_MIRROR:-}"
 if [ -n "$MIRROR" ]; then
   export UV_DEFAULT_INDEX="$MIRROR" PIP_INDEX_URL="$MIRROR"
@@ -46,6 +46,11 @@ MSG
 say "GPU / driver"
 if command -v nvidia-smi >/dev/null; then
   nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
+  drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1 | cut -d. -f1)"
+  if [ "${drv:-0}" -lt 580 ]; then
+    echo "WARNING: driver $drv. The pinned PyTorch (2.15, CUDA 13) needs NVIDIA driver >= 580;"
+    echo "         training will not see the GPU until the driver is updated (sudo ubuntu-drivers install)."
+  fi
 else
   echo "WARNING: nvidia-smi not found. Install the NVIDIA driver (>= 545) before training."
 fi
@@ -59,6 +64,8 @@ if ! command -v uv >/dev/null; then
   fi
 fi
 uv --version
+# uv older than 0.9 calls the system-certificate switch UV_NATIVE_TLS (newer versions warn about that name).
+uv help 2>/dev/null | grep -q -- --system-certs || export UV_NATIVE_TLS=1
 
 say "git-lfs (SOMA Retargeter keeps robot models and sample motions in Git LFS)"
 git lfs version >/dev/null 2>&1 || die "git-lfs is missing. Install it, then re-run:  sudo apt-get install -y git-lfs"
@@ -69,33 +76,39 @@ git submodule sync --recursive
 git submodule update --init --recursive
 git -C soma-retargeter lfs pull
 
-say "Package index check"
-if [ -n "$MIRROR" ]; then
-  urls=("${MIRROR%/}/")
-else
-  urls=(https://pypi.org/simple/ https://pypi.nvidia.com/)
+say "Local warp-lang wheel (wheels/)"
+WARP=wheels/warp_lang-1.19.0-py3-none-manylinux_2_28_x86_64.whl
+if [ ! -f "$WARP" ] || ! (cd wheels && sha256sum -c --quiet SHA256SUMS); then
+  cat "$WARP".part* > "$WARP.tmp" && mv "$WARP.tmp" "$WARP"
 fi
-for url in "${urls[@]}"; do
-  curl -sSfI --max-time 20 "$url" >/dev/null || curl -sSf --max-time 20 -o /dev/null "$url" || { tls_help "$url"; exit 1; }
-  echo "ok  $url"
-done
+(cd wheels && sha256sum -c SHA256SUMS) || die "wheels/ is incomplete. Run: git pull  (and check the .part files)"
+WARP="$ROOT/$WARP"
 
-# make_env <project dir> <python version> <pip install args...>
+say "Package index check"
+url="${MIRROR:-https://pypi.org/simple/}"
+curl -sSfI --max-time 20 "$url" >/dev/null || curl -sSf --max-time 20 -o /dev/null "$url" || { tls_help "$url"; exit 1; }
+echo "ok  $url"
+
+# make_env <project dir> <python version> <editable paths...>
+# Exact versions from the project's uv.lock (as constraints), warp-lang from the local wheel.
 make_env() {
   local dir="$1" py="$2"; shift 2
-  if [ -n "$MIRROR" ]; then
-    (cd "$dir" && uv venv --allow-existing -p "$py" .venv \
-      && VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources --index-url "$MIRROR" "$@")
-  else
-    (cd "$dir" && uv sync)
-  fi
+  local cons edit=()
+  for p in "$@"; do edit+=(-e "$p"); done
+  cons="$(mktemp)"
+  (cd "$dir" && uv export --frozen --no-hashes --no-dev --no-emit-project --no-header) \
+    | grep -vE '^(-e |warp-lang)' > "$cons"
+  (cd "$dir" && uv venv --allow-existing -p "$py" .venv \
+    && VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources -c "$cons" ${MIRROR:+--index-url "$MIRROR"} \
+         "$WARP" "${edit[@]}")
+  rm -f "$cons"
 }
 
 say "SOMA Retargeter environment (Python 3.12, Newton/Warp)"
-make_env soma-retargeter 3.12 -e .
+make_env soma-retargeter 3.12 .
 
 say "SuperMimic + mjlab environment (Python 3.13, PyTorch, MuJoCo-Warp)"
-make_env supermimic 3.13 -e ../mjlab_research -e .
+make_env supermimic 3.13 ../mjlab_research .
 
 say "Folders"
 mkdir -p Data/human_soma_data Data/robot_data runs
@@ -104,7 +117,7 @@ cp -r soma-retargeter/soma_retargeter/assets/robotics/unitree/g1/desc/. urdf/uni
 echo "G1 robot description copied to urdf/unitree_g1/ (reference copy; tools read the upstream files)."
 
 say "Checks"
-supermimic/.venv/bin/python - <<'PY'
+MUJOCO_GL=disable supermimic/.venv/bin/python - <<'PY'  # install check only; rendering is not needed here
 import torch
 import mjlab.tasks  # noqa: F401
 import supermimic.tasks  # noqa: F401

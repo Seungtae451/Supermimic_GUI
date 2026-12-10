@@ -28,13 +28,14 @@ Supermimic_GUI/
 │   ├── human_soma_data/     # 입력: SOMA BVH
 │   └── robot_data/          # 출력: <robot>/csv, <robot>/npz
 ├── urdf/                    # 로봇 모델 (setup.sh가 G1 모델을 복사)
+├── wheels/                  # NVIDIA 서버에서만 받던 warp-lang 휠 (분할 저장, setup.sh가 합침)
 ├── runs/                    # 학습 결과, 체크포인트, 미리보기 영상 (git 제외)
 └── scripts/setup.sh, run_gui.sh
 ```
 
 ## 설치 (RTX 4090 PC, Linux)
 
-필요: NVIDIA 드라이버 545 이상, `git`, `git-lfs`, 인터넷 (설치할 때만). CUDA Toolkit은 따로 필요 없습니다.
+필요: NVIDIA 드라이버 580 이상 (고정된 PyTorch 2.15가 CUDA 13 빌드), `git`, `git-lfs`, 인터넷 (설치할 때만). CUDA Toolkit은 따로 필요 없습니다.
 
 ```bash
 sudo apt-get install -y git git-lfs
@@ -47,12 +48,10 @@ bash scripts/setup.sh
 (`soma-retargeter/.venv` Python 3.12, `supermimic/.venv` Python 3.13 + PyTorch + MuJoCo-Warp) → 동작 확인.
 
 ### 설치 문제 해결 (회사/연구실 네트워크)
-- **사내 PyPI 미러가 있는 경우** (Nexus, Artifactory 등): 미러 주소를 주고 실행하면 모든 패키지를 미러에서만 받습니다.
-  ```bash
-  PYPI_MIRROR=https://<미러주소>/.../simple bash scripts/setup.sh
-  ```
-  warp-lang은 원래 NVIDIA 서버(pypi.nvidia.com)에서 받도록 고정돼 있는데, 미러 모드에서는 PyPI에도 올라와 있는 같은 패키지를 미러에서 받습니다.
-  이때는 lockfile 대신 허용 범위 안의 최신 버전이 설치됩니다.
+- **warp-lang (NVIDIA 서버) 다운로드 실패**: 저장소의 `wheels/`에 들어 있습니다 (142 MB라 GitHub 제한 때문에 두 조각으로 나눠 둠).
+  `setup.sh`가 합치고 SHA256을 lockfile과 같은 값인지 확인한 뒤 이 파일로 설치하므로, NVIDIA 서버에 접속하지 않습니다.
+  나머지 패키지는 각 upstream `uv.lock`과 같은 버전으로 PyPI에서 받습니다.
+- **사내 PyPI 미러만 쓸 수 있는 경우**: `PYPI_MIRROR=https://<미러주소>/.../simple bash scripts/setup.sh`
 - **`invalid peer certificate`**: 스크립트는 OS 인증서 저장소를 사용합니다 (`UV_SYSTEM_CERTS=true`). 사내 루트 인증서가 시스템에 없으면
   `sudo cp <사내CA>.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates` 또는
   `SSL_CERT_FILE=/path/to/ca-bundle.pem bash scripts/setup.sh`. 시스템 시계(`date`)가 틀려도 같은 에러가 납니다.

@@ -12,3 +12,6 @@ Data/robot_data/*
 # robot descriptions copied by scripts/setup.sh
 urdf/*
 !urdf/README.md
+# joined by scripts/setup.sh from the .part files
+wheels/*.whl
+wheels/*.tmp
