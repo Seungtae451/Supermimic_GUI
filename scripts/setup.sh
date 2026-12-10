@@ -136,6 +136,8 @@ make_env soma-retargeter 3.12 .
 
 say "SuperMimic + mjlab environment (Python 3.13, PyTorch, MuJoCo-Warp)"
 make_env supermimic 3.13 ../mjlab_research .
+# h5py: reads the HOLD dataset's G1 trajectories (.h5) for "HOLD -> 학습 데이터" in the GUI.
+(cd supermimic && VIRTUAL_ENV="$PWD/.venv" uv pip install --no-sources ${MIRROR:+--index-url "$MIRROR"} "h5py>=3.10")
 
 if [ "${SKIP_KIMODO:-0}" != "1" ]; then
   say "Kimodo environment (Python 3.12, PyTorch; NVIDIA text-to-motion)"

@@ -20,6 +20,7 @@ Supermimic_GUI/
 │       ├── soma_csv_to_npz.py   # SOMA CSV -> SuperMimic 모션 npz (W&B 업로드 없음)
 │       ├── motion_preview.py    # 리타게팅된 모션을 mp4로 렌더
 │       ├── kimodo_gen.py        # 텍스트 -> SOMA BVH (NVIDIA Kimodo) 후 Data/human_soma_data/kimodo/ 로 복사
+│       ├── hold_g1_to_npz.py    # HOLD 데이터셋의 G1 궤적(.h5) -> SuperMimic 모션 npz
 │       ├── sm_train.py          # 공식 SuperMimic 학습을 로컬(오프라인 W&B)로 실행
 │       └── sm_play.py           # 학습된 정책을 W&B 없이 시뮬레이션 재생 (Viser 뷰어)
 ├── supermimic/              # [submodule] HybridRobotics/supermimic  (공식 SuperMimic 코드)
@@ -159,8 +160,13 @@ git lfs pull --include="data/bvh/100_percent_scale/**,data/g1/**"
 - 받은 것 확인: `git -C Data/hold lfs ls-files | head` (`*` 표시 = 내려받음, `-` = 포인터만)
 
 주의:
-- HOLD BVH는 **SOMA 스켈레톤이 아닙니다** (Vicon 스켈레톤 + 추정 발 bone + 상자 prop bone). 그래서 `Data/human_soma_data/`가 아니라 `Data/hold/`에 둡니다.
-  지금 GUI의 SOMA 리타게팅에는 바로 넣을 수 없고, 쓰려면 G1 궤적(.h5)을 학습용 npz로 바꾸는 변환기나 HOLD 스켈레톤용 리타게팅 설정이 필요합니다.
+**GUI에서 쓰기**: **1 리타게팅** 탭 오른쪽 "HOLD 데이터 (G1 궤적)"에서 폴더(locomotion / teleop)와 좌우 반전 포함 여부를 고르고
+**HOLD → 학습 데이터로 가져오기**. HOLD에 들어 있는 G1 리타게팅 결과(.h5)를 SOMA 리타게팅 없이 바로
+`Data/robot_data/unitree_g1/npz/hold/...`(50 fps, mjlab 형식)로 변환하므로 **2 학습** 목록에 `hold/...`로 나타납니다.
+명령줄: `supermimic/.venv/bin/python supermimic_gui/tools/hold_g1_to_npz.py --src Data/hold/data/g1 --out-dir Data/robot_data/unitree_g1/npz/hold`
+- 속도: 루트 각속도는 mjlab 규약(world frame)으로 다시 계산합니다 (HOLD 파일의 `ang_vel_w`는 실제로는 body frame 값이라 쓰지 않음).
+- HOLD BVH는 **SOMA 스켈레톤이 아닙니다** (Vicon 스켈레톤 + 추정 발 bone + 상자 prop bone). 그래서 `Data/human_soma_data/`가 아니라 `Data/hold/`에 두고,
+  BVH 자체를 SOMA로 리타게팅하려면 HOLD 스켈레톤용 SOMA 설정이 따로 필요합니다 (나중 작업). 지금은 위의 G1 궤적 경로를 쓰세요.
 - CC BY 4.0이라 상업적 사용은 가능하지만 **출처 표기가 필수**입니다 (예: "HOLD: Humanoid Omniskill Loco-manipulation Dataset, RAI Institute and Boston Dynamics, 2026, CC BY 4.0").
 - `Data/hold/`는 `.gitignore`에 들어 있어 이 저장소에 커밋되지 않습니다.
 

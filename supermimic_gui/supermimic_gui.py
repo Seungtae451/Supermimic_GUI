@@ -41,6 +41,7 @@ HUMAN_DIR = ROOT / "Data" / "human_soma_data"
 ROBOT_DIR = ROOT / "Data" / "robot_data"
 RUNS = ROOT / "runs"
 KIMODO_OUT = HUMAN_DIR / "kimodo"
+HOLD_G1 = ROOT / "Data" / "hold" / "data" / "g1"  # git clone of rai-opensource/hold (README)
 KIMODO_MODELS = {"kimodo-soma-rp": "SOMA-RP v1.2 (권장)", "kimodo-soma-seed": "SOMA-SEED v1.1"}
 HF_TOKEN_OK = re.compile(r"^hf_[A-Za-z0-9]{20,}$")
 PREVIEWS = RUNS / "previews"
@@ -462,6 +463,55 @@ def act_kimodo(req):
                      {"name": name, "rels": rels, "prompt": prompt, "auto_retarget": bool(req.get("auto_retarget"))})
 
 
+def hold_status(robot):
+    """What is in Data/hold for this robot: HOLD ships G1 trajectories only."""
+    if robot != "unitree_g1":
+        return {"supported": False}
+    files = sorted(HOLD_G1.rglob("*.h5")) if HOLD_G1.exists() else []
+    real = []
+    for f in files:
+        try:
+            with open(f, "rb") as fh:
+                if not fh.read(24).startswith(b"version https://git-lfs"):
+                    real.append(f)
+        except OSError:
+            pass
+    _, npz_dir = robot_paths(robot)
+    subsets = {}
+    for f in files:
+        sub = f.relative_to(HOLD_G1).parts[0]
+        ent = subsets.setdefault(sub, {"files": 0, "downloaded": 0})
+        ent["files"] += 1
+        ent["downloaded"] += f in real
+    imported = len(list((npz_dir / "hold").rglob("*.npz"))) if (npz_dir / "hold").exists() else 0
+    return {"supported": True, "cloned": HOLD_G1.exists(), "files": len(files), "downloaded": len(real),
+            "subsets": subsets, "imported": imported}
+
+
+def act_hold_import(req):
+    robot = req.get("robot", "unitree_g1")
+    cfg = robot_cfg(robot)
+    st = hold_status(robot)
+    if not st["supported"]:
+        raise ValueError("HOLD에는 G1 궤적만 있습니다.")
+    if not st["files"]:
+        raise ValueError("Data/hold 가 없습니다. README의 HOLD 다운로드 명령으로 먼저 받으세요.")
+    if not st["downloaded"]:
+        raise ValueError('G1 궤적이 아직 LFS 포인터입니다: git -C Data/hold lfs pull --include="data/g1/**"')
+    subsets = [str(x) for x in req.get("subsets") or []]
+    if not subsets or any(x not in st["subsets"] for x in subsets):
+        raise ValueError("가져올 폴더(locomotion / teleop)를 고르세요.")
+    _, npz_dir = robot_paths(robot)
+    args = [TOOLS / "hold_g1_to_npz.py", "--src", HOLD_G1, "--out-dir", npz_dir / "hold",
+            "--output-fps", float(req.get("output_fps", 50)), "--joint-names-json", json.dumps(cfg["joints"]),
+            "--subset", *subsets]
+    if not req.get("mirrored", True):
+        args.append("--no-mirrored")
+    if not req.get("overwrite"):
+        args.append("--skip-existing")
+    return start_job("retarget", [{"cmd": uv_run(SUPERMIMIC, *args)}], {"robot": robot, "hold": subsets})
+
+
 def act_retarget(req):
     robot = req.get("robot", "unitree_g1")
     cfg = robot_cfg(robot)
@@ -690,6 +740,8 @@ class Handler(BaseHTTPRequestHandler):
                             "human_dir": str(HUMAN_DIR.relative_to(ROOT)), "robot_dir": str(ROBOT_DIR.relative_to(ROOT))})
             elif url.path == "/api/bvh":
                 self.reply({"files": list_bvh(q.get("robot", "unitree_g1"))})
+            elif url.path == "/api/hold":
+                self.reply(hold_status(q.get("robot", "unitree_g1")))
             elif url.path == "/api/motions":
                 self.reply({"files": list_motions(q.get("robot", "unitree_g1"))})
             elif url.path == "/api/csv":
@@ -752,7 +804,7 @@ class Handler(BaseHTTPRequestHandler):
             actions = {"/api/retarget": act_retarget, "/api/convert": act_convert, "/api/preview": act_preview,
                        "/api/soma_viewer": act_soma_viewer, "/api/import_samples": act_import_samples,
                        "/api/train": act_train, "/api/play": act_play, "/api/kimodo": act_kimodo,
-                       "/api/hf_token": act_hf_token}
+                       "/api/hf_token": act_hf_token, "/api/hold_import": act_hold_import}
             if path in actions:
                 return self.reply(actions[path](req))
             if path == "/api/stop":

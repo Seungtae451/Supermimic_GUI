@@ -165,6 +165,13 @@ textarea{width:100%;resize:vertical}
    <label class="chk"><input type="checkbox" id="rprev" checked> 끝나면 첫 3개 미리보기 영상 렌더</label>
    <div class="note">SOMA Retargeter (NVIDIA)로 BVH → G1 CSV를 만든 뒤 SuperMimic 학습용 <code>npz</code>(50 fps, 속도 포함)로 변환합니다. 결과: <code>Data/robot_data/&lt;robot&gt;/csv, npz</code></div>
   </div>
+  <div class="h"><span>HOLD 데이터 (G1 궤적)</span><span class="r" id="holdstate"></span></div>
+  <div class="box" id="holdbox">
+   <div class="note" id="holdinfo">확인 중…</div>
+   <div class="chips" id="holdsubs"></div>
+   <label class="chk"><input type="checkbox" id="holdmir" checked> 좌우 반전(_mirrored) 포함</label>
+   <button id="holdrun">HOLD → 학습 데이터로 가져오기</button>
+  </div>
   <div class="actions">
    <button id="rrun" class="primary wide">선택한 모션 리타게팅</button>
    <button id="rpreview">미리보기 렌더</button><button id="rconvert" title="이미 있는 CSV를 npz로 다시 변환">CSV → npz 재변환</button>
@@ -257,7 +264,7 @@ document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>setTab(b.dataset.tab)
 function setTab(t){S.tab=t;document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
   ['gen','retarget','train','sim'].forEach(x=>$('tab-'+x).classList.toggle('hide',x!==t));
   localStorage.tab=t;
-  if(t==='retarget'||t==='gen')loadBvh();if(t==='train'){loadMotions();loadRuns()}if(t==='sim')loadRuns();
+  if(t==='retarget'||t==='gen')loadBvh();if(t==='retarget')loadHold();if(t==='train'){loadMotions();loadRuns()}if(t==='sim')loadRuns();
   if(t==='train')requestAnimationFrame(drawMetrics)}
 async function boot(){
   const st=await api('/api/state');S.robots=st.robots;S.env=st.env;
@@ -290,7 +297,9 @@ async function pollJobs(){for(const kind of Object.keys(LOGS)){try{
   const s=$(STATES[kind]);s.textContent=r.state==='running'&&r.steps>1?`running ${r.step+1}/${r.steps}`:r.state;s.className='state '+r.state;
   $(STOPS[kind]).disabled=r.state!=='running';
   document.querySelector(`.tab[data-tab=${TABOF[kind]}]`).classList.toggle('run',r.state==='running');
-  if(prev==='running'&&r.state!=='running')jobEnded(kind,r);
+  // fire once per finished job, even when it started and ended between two polls
+  if(j.init&&r.state!=='running'&&r.state!=='idle'&&r.started!==j.endedFor)jobEnded(kind,r);
+  if(r.state!=='running')j.endedFor=r.started;j.init=true;
   if(kind==='train')$('tjobrun').textContent=r.state==='running'&&j.meta.run?j.meta.run:'';
   if(kind==='play')playStatus(r);
  }catch(e){}}}
@@ -300,6 +309,7 @@ function appendLog(kind,lines){const box=$(LOGS[kind]),stick=box.scrollTop+box.c
   box.append(frag);while(box.childNodes.length>3000)box.firstChild.remove();if(stick)box.scrollTop=box.scrollHeight}
 function jobEnded(kind,r){const ok=r.state==='done';toast(`${{kimodo:'동작 생성',retarget:'리타게팅',train:'학습',play:'시뮬레이션'}[kind]} ${ok?'완료':r.state}`,ok?'good':'err');
   if(kind==='kimodo'){loadBvh();if(ok&&(r.meta||{}).auto_retarget&&r.meta.rels)autoRetarget(r.meta.rels)}
+  if(kind==='retarget'){loadHold();loadMotions()}
   if(kind==='retarget')loadBvh().then(()=>{if(S.bcur)showBvh(S.bcur)});if(kind==='train')loadRuns()}
 for(const k of Object.keys(STOPS))$(STOPS[k]).onclick=async()=>{try{await api('/api/stop',{kind:k});toast('중지 요청을 보냈습니다')}catch(e){toast(e.message,'err')}};
 
@@ -455,6 +465,21 @@ async function autoRetarget(rels){
   try{await api('/api/retarget',{...rparams(),rels,previews:Math.min(3,rels.length)});rels.forEach(r=>S.bsel.add(r));
     $('rlog').textContent='';S.jobs.retarget.since=0;toast(`생성한 ${rels.length}개 모션 리타게팅 시작`,'good');setTab('retarget');S.bcur=rels[0]}
   catch(e){toast('자동 리타게팅 실패: '+e.message,'err')}}
+
+// ---------------- HOLD import (G1 trajectories shipped by the HOLD dataset)
+async function loadHold(){let h;try{h=await api(`/api/hold?robot=${q(S.robot)}`)}catch(e){return}
+  const box=$('holdbox'),info=$('holdinfo'),subs=$('holdsubs');box.classList.toggle('hide',!h.supported);
+  if(!h.supported)return;S.hold=h;subs.replaceChildren();
+  $('holdstate').textContent=h.imported?`${h.imported}개 가져옴`:'';
+  if(!h.files){info.innerHTML='<code>Data/hold</code> 가 없습니다. README의 <b>외부 데이터셋: HOLD</b> 명령으로 받으면 여기서 리타게팅 없이 바로 학습 데이터(npz)로 가져올 수 있습니다.';$('holdrun').disabled=true;return}
+  info.innerHTML=`G1로 리타게팅된 궤적 ${h.downloaded}/${h.files}개 받음. SOMA 리타게팅 없이 바로 <code>npz/hold/</code> 로 변환합니다 (CC BY 4.0, 출처 표기 필요).`+
+    (h.downloaded<h.files?'<br>나머지 받기: <code>git -C Data/hold lfs pull --include="data/g1/**"</code>':'');
+  for(const [k,v] of Object.entries(h.subsets)){const cb=el('input',{type:'checkbox',checked:v.downloaded>0,disabled:!v.downloaded});cb.dataset.sub=k;
+    subs.append(el('label',{className:'chk'},[cb,` ${k} (${v.downloaded}/${v.files})`]))}
+  $('holdrun').disabled=!h.downloaded}
+$('holdrun').onclick=async()=>{const subsets=[...document.querySelectorAll('#holdsubs input:checked')].map(c=>c.dataset.sub);
+  try{await api('/api/hold_import',{robot:S.robot,subsets,mirrored:$('holdmir').checked,output_fps:+$('routfps').value});
+    $('rlog').textContent='';S.jobs.retarget.since=0;toast('HOLD 가져오기 시작','good')}catch(e){toast(e.message,'err')}};
 boot().catch(e=>toast(e.message,'err'));
 </script>
 </body></html>
