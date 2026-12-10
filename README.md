@@ -28,13 +28,14 @@ Supermimic_GUI/
 │   ├── human_soma_data/     # 입력: SOMA BVH
 │   └── robot_data/          # 출력: <robot>/csv, <robot>/npz
 ├── urdf/                    # 로봇 모델 (setup.sh가 G1 모델을 복사)
+├── wheels/                  # NVIDIA 서버에서만 받던 warp-lang 휠 (분할 저장, setup.sh가 합침)
 ├── runs/                    # 학습 결과, 체크포인트, 미리보기 영상 (git 제외)
 └── scripts/setup.sh, run_gui.sh
 ```
 
 ## 설치 (RTX 4090 PC, Linux)
 
-필요: NVIDIA 드라이버 545 이상, `git`, `git-lfs`, 인터넷 (설치할 때만). CUDA Toolkit은 따로 필요 없습니다.
+필요: NVIDIA 드라이버 525 이상 (580 미만이면 자동으로 CUDA 12 빌드 사용, 아래 참고), `git`, `git-lfs`, 인터넷 (설치할 때만). CUDA Toolkit은 따로 필요 없습니다.
 
 ```bash
 sudo apt-get install -y git git-lfs
@@ -45,6 +46,21 @@ bash scripts/setup.sh
 
 `setup.sh`가 하는 일: uv 설치 → 서브모듈 받기 → SOMA 에셋 `git lfs pull` → 두 개의 uv 환경 생성
 (`soma-retargeter/.venv` Python 3.12, `supermimic/.venv` Python 3.13 + PyTorch + MuJoCo-Warp) → 동작 확인.
+
+### 설치 문제 해결 (회사/연구실 네트워크)
+- **warp-lang (NVIDIA 서버) 다운로드 실패**: 저장소의 `wheels/`에 들어 있습니다 (142 MB라 GitHub 제한 때문에 두 조각으로 나눠 둠).
+  `setup.sh`가 합치고 SHA256을 lockfile과 같은 값인지 확인한 뒤 이 파일로 설치하므로, NVIDIA 서버에 접속하지 않습니다.
+  나머지 패키지는 각 upstream `uv.lock`과 같은 버전으로 PyPI에서 받습니다.
+- **드라이버가 580 미만 (예: 550, CUDA 12.4)**: 기본 PyTorch 2.15와 warp-lang이 CUDA 13 빌드라 GPU를 못 찾습니다.
+  `setup.sh`가 이를 감지해 자동으로 CUDA 12 빌드를 씁니다 (`SUPERMIMIC_CUDA=cu12`): PyPI의 torch 2.10.0 (CUDA 12.8) +
+  `wheels/`의 warp-lang 1.19.0+cu12. **CUDA 런타임은 pip 패키지로 `.venv` 안에만 설치**되고 시스템 CUDA와 드라이버는 건드리지 않습니다.
+  mjlab은 torch 2.14 이상을 요구하지만 2.10으로 덮어쓰며, G1 학습·재생이 끝까지 도는 것을 확인했습니다 (CPU 시험).
+  드라이버를 580 이상으로 올리면 `SUPERMIMIC_CUDA=cu13 bash scripts/setup.sh`로 기본 빌드로 돌아갑니다.
+- **사내 PyPI 미러만 쓸 수 있는 경우**: `PYPI_MIRROR=https://<미러주소>/.../simple bash scripts/setup.sh`
+- **`invalid peer certificate`**: 스크립트는 OS 인증서 저장소를 사용합니다 (`UV_SYSTEM_CERTS=true`). 사내 루트 인증서가 시스템에 없으면
+  `sudo cp <사내CA>.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates` 또는
+  `SSL_CERT_FILE=/path/to/ca-bundle.pem bash scripts/setup.sh`. 시스템 시계(`date`)가 틀려도 같은 에러가 납니다.
+- **Python 다운로드가 막힌 경우** (uv는 GitHub에서 Python 3.12/3.13을 받음): `UV_PYTHON_INSTALL_MIRROR=<미러>`를 주거나 python3.12, python3.13을 직접 설치하세요.
 
 ## 실행
 
