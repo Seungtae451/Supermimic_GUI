@@ -38,18 +38,9 @@ def main():
     p.add_argument("--width", type=int, default=960)
     p.add_argument("--height", type=int, default=540)
     p.add_argument("--fps", type=float, default=0, help="video fps (default: the motion's fps)")
-    p.add_argument("--max-seconds", type=float, default=60, help="render at most this much of the clip (0 = all)")
     a = p.parse_args()
 
-    import shutil
-
     import mediapy
-    if not shutil.which("ffmpeg"):  # no system ffmpeg: use the static binary from the imageio-ffmpeg wheel
-        try:
-            import imageio_ffmpeg
-            mediapy.set_ffmpeg(imageio_ffmpeg.get_ffmpeg_exe())
-        except ImportError:
-            sys.exit("[ERROR] ffmpeg not found. Re-run scripts/setup.sh (installs imageio-ffmpeg) or: sudo apt-get install ffmpeg")
     import mujoco
     import numpy as np
 
@@ -71,14 +62,8 @@ def main():
     cam = mujoco.MjvCamera()
     cam.type = mujoco.mjtCamera.mjCAMERA_FREE
     cam.distance, cam.elevation, cam.azimuth = 3.2, -12.0, 135.0
+    frames = []
     n = len(d["joint_pos"])
-    if a.max_seconds > 0 and n > a.max_seconds * float(d["fps"][0]):
-        n = int(a.max_seconds * float(d["fps"][0]))
-        print(f"[INFO] long clip: rendering the first {a.max_seconds:g} s ({n} frames)", flush=True)
-    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    tmp = str(Path(a.out).with_suffix(".tmp.mp4"))
-    writer = mediapy.VideoWriter(tmp, shape=(a.height, a.width), fps=fps)
-    writer.__enter__()
     for i in range(n):
         data.qpos[root_adr:root_adr + 3] = d["root_pos_w"][i]
         data.qpos[root_adr + 3:root_adr + 7] = d["root_quat_w"][i]
@@ -86,11 +71,11 @@ def main():
         mujoco.mj_kinematics(model, data)
         cam.lookat[:] = [d["root_pos_w"][i][0], d["root_pos_w"][i][1], 0.8]
         renderer.update_scene(data, camera=cam)
-        writer.add_image(renderer.render())
+        frames.append(renderer.render())
         if i % 50 == 0:
             print(f"[{i}/{n}] rendering", flush=True)
-    writer.__exit__(None, None, None)
-    Path(tmp).replace(a.out)
+    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+    mediapy.write_video(a.out, frames, fps=fps)
     print(f"[DONE] {n} frames -> {a.out}")
 
 
