@@ -50,8 +50,9 @@ if command -v nvidia-smi >/dev/null; then
   nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
   drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1 | cut -d. -f1)"
   if [ "${drv:-0}" -lt 580 ] && [ -z "${TORCH_CUDA:-}" ]; then
-    echo "Driver $drv is older than 580, which the default PyTorch (2.15, CUDA 13) needs."
-    echo "Using the CUDA 12.6 build of PyTorch instead (TORCH_CUDA=cu126; set TORCH_CUDA=default to skip)."
+    echo "Driver $drv is older than 580, which the default PyTorch 2.15 and warp-lang (CUDA 13 builds) need."
+    echo "Using CUDA 12 builds instead: torch 2.14.1+cu126 and warp-lang 1.19.0+cu12 (TORCH_CUDA=cu126)."
+    echo "Simplest alternative: update the driver to >= 580, then re-run with TORCH_CUDA=default."
     TORCH_CUDA=cu126
   fi
 else
@@ -79,13 +80,20 @@ git submodule sync --recursive
 git submodule update --init --recursive
 git -C soma-retargeter lfs pull
 
-say "Local warp-lang wheel (wheels/)"
-WARP=wheels/warp_lang-1.19.0-py3-none-manylinux_2_28_x86_64.whl
-if [ ! -f "$WARP" ] || ! (cd wheels && sha256sum -c --quiet SHA256SUMS); then
-  cat "$WARP".part* > "$WARP.tmp" && mv "$WARP.tmp" "$WARP"
-fi
+say "Local warp-lang wheels (wheels/)"
+# CUDA 13 build (driver >= 580) by default; the CUDA 12 build (driver >= 525) with TORCH_CUDA=cu126.
+for w in warp_lang-1.19.0-py3-none-manylinux_2_28_x86_64.whl warp_lang-1.19.0+cu12-py3-none-manylinux_2_28_x86_64.whl; do
+  if [ ! -f "wheels/$w" ] || ! (cd wheels && grep -F "  $w" SHA256SUMS | sha256sum -c --quiet); then
+    cat "wheels/$w".part* > "wheels/$w.tmp" && mv "wheels/$w.tmp" "wheels/$w"
+  fi
+done
 (cd wheels && sha256sum -c SHA256SUMS) || die "wheels/ is incomplete. Run: git pull  (and check the .part files)"
-WARP="$ROOT/$WARP"
+if [ "${TORCH_CUDA:-default}" = "cu126" ]; then
+  WARP="$ROOT/wheels/warp_lang-1.19.0+cu12-py3-none-manylinux_2_28_x86_64.whl"
+else
+  WARP="$ROOT/wheels/warp_lang-1.19.0-py3-none-manylinux_2_28_x86_64.whl"
+fi
+echo "warp-lang: $(basename "$WARP")"
 
 say "Package index check"
 url="${MIRROR:-https://pypi.org/simple/}"
