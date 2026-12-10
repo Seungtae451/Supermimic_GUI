@@ -1,0 +1,4 @@
+# Build-time pins for packages built from source (soma-retargeter, kimodo: setuptools backends).
+# setuptools >= 77 needs packaging >= 24.2 ("cannot import packaging.licenses" otherwise).
+packaging>=24.2
+setuptools>=77
