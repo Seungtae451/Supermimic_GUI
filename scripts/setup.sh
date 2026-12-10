@@ -8,6 +8,8 @@
 #   PYPI_MIRROR=https://<mirror-host>/.../simple bash scripts/setup.sh
 # Optional, if the mirror or a TLS-inspecting proxy uses an internal CA that is not in the system store:
 #   SSL_CERT_FILE=/path/to/company-ca-bundle.pem
+# Optional, NVIDIA driver older than 580: TORCH_CUDA=cu126 (picked automatically) installs torch 2.14.1+cu126
+#   from https://download.pytorch.org/whl/cu126 or PYTORCH_INDEX=<mirror of download.pytorch.org/whl>.
 # Optional, if GitHub release downloads (uv's managed Python builds) are blocked:
 #   UV_PYTHON_INSTALL_MIRROR=<mirror of python-build-standalone releases>   (or install python3.12/3.13 yourself)
 #
@@ -47,9 +49,10 @@ say "GPU / driver"
 if command -v nvidia-smi >/dev/null; then
   nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
   drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1 | cut -d. -f1)"
-  if [ "${drv:-0}" -lt 580 ]; then
-    echo "WARNING: driver $drv. The pinned PyTorch (2.15, CUDA 13) needs NVIDIA driver >= 580;"
-    echo "         training will not see the GPU until the driver is updated (sudo ubuntu-drivers install)."
+  if [ "${drv:-0}" -lt 580 ] && [ -z "${TORCH_CUDA:-}" ]; then
+    echo "Driver $drv is older than 580, which the default PyTorch (2.15, CUDA 13) needs."
+    echo "Using the CUDA 12.6 build of PyTorch instead (TORCH_CUDA=cu126; set TORCH_CUDA=default to skip)."
+    TORCH_CUDA=cu126
   fi
 else
   echo "WARNING: nvidia-smi not found. Install the NVIDIA driver (>= 545) before training."
@@ -109,6 +112,15 @@ make_env soma-retargeter 3.12 .
 
 say "SuperMimic + mjlab environment (Python 3.13, PyTorch, MuJoCo-Warp)"
 make_env supermimic 3.13 ../mjlab_research .
+if [ "${TORCH_CUDA:-default}" = "cu126" ]; then
+  # mjlab's own cu126 option (mjlab_research/uv.lock): torch 2.14.1+cu126 from the PyTorch index
+  # (or PYTORCH_INDEX, a mirror of https://download.pytorch.org/whl). Its CUDA 12 libraries come from PyPI.
+  tidx="${PYTORCH_INDEX:-https://download.pytorch.org/whl}/cu126"
+  echo "Installing torch 2.14.1+cu126 from $tidx"
+  VIRTUAL_ENV="$ROOT/supermimic/.venv" uv pip install --no-sources --index-strategy unsafe-best-match \
+    --index-url "$tidx" --extra-index-url "${MIRROR:-https://pypi.org/simple}" "torch==2.14.1+cu126" \
+    || die "Could not download the CUDA 12.6 PyTorch from $tidx. Update the NVIDIA driver to >= 580 instead, or set PYTORCH_INDEX to a mirror."
+fi
 
 say "Folders"
 mkdir -p Data/human_soma_data Data/robot_data runs
