@@ -9,9 +9,13 @@ Data/human_soma_data/*
 !Data/human_soma_data/README.md
 Data/robot_data/*
 !Data/robot_data/README.md
+# external datasets cloned by the user (e.g. HOLD, see README)
+Data/hold/
 # robot descriptions copied by scripts/setup.sh
 urdf/*
 !urdf/README.md
 # joined by scripts/setup.sh from the .part files
 wheels/*.whl
 wheels/*.tmp
+# small wheels committed as-is (no .part split)
+!wheels/motion_correction-*.whl

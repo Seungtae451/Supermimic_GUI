@@ -7,6 +7,7 @@ Only the Python standard library is needed for the GUI itself. The heavy work ru
 upstream projects' own uv environments:
     soma-retargeter/   NVIDIA SOMA Retargeter       (BVH -> robot CSV)
     supermimic/        HybridRobotics SuperMimic     (+ sibling mjlab_research/; training and play)
+    kimodo/            NVIDIA Kimodo                 (text -> SOMA BVH; optional)
 Serves on 127.0.0.1 only.
 """
 import argparse
@@ -34,9 +35,15 @@ TOOLS = GUI_DIR / "tools"
 SOMA = ROOT / "soma-retargeter"
 SUPERMIMIC = ROOT / "supermimic"
 MJLAB = ROOT / "mjlab_research"
+KIMODO = ROOT / "kimodo"
+KIMODO_PY = KIMODO / ".venv" / "bin" / "python"
 HUMAN_DIR = ROOT / "Data" / "human_soma_data"
 ROBOT_DIR = ROOT / "Data" / "robot_data"
 RUNS = ROOT / "runs"
+KIMODO_OUT = HUMAN_DIR / "kimodo"
+HOLD_G1 = ROOT / "Data" / "hold" / "data" / "g1"  # git clone of rai-opensource/hold (README)
+KIMODO_MODELS = {"kimodo-soma-rp": "SOMA-RP v1.2 (권장)", "kimodo-soma-seed": "SOMA-SEED v1.1"}
+HF_TOKEN_OK = re.compile(r"^hf_[A-Za-z0-9]{20,}$")
 PREVIEWS = RUNS / "previews"
 LOCK = threading.RLock()
 NAME_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")
@@ -155,6 +162,9 @@ def list_bvh(robot):
     for p in sorted(HUMAN_DIR.rglob("*.bvh")):
         rel = p.relative_to(HUMAN_DIR).with_suffix("").as_posix()
         info = bvh_info(p)
+        meta = p.with_suffix(".json")
+        if meta.exists():
+            info["prompt"] = read_json(meta).get("prompt")
         out.append({"rel": rel, **info, "csv": (csv_dir / f"{rel}.csv").exists(),
                     "npz": (npz_dir / f"{rel}.npz").exists(),
                     "preview": (PREVIEWS / robot / f"{rel}.mp4").exists()})
@@ -390,6 +400,118 @@ def gpu_env():
 
 # ----------------------------------------------------------------------------- actions
 
+def hf_token_file():
+    home = os.environ.get("HF_HOME") or os.path.join(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache",
+                                                     "huggingface")
+    return Path(home) / "token"
+
+
+def hf_token_present():
+    return bool(os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")) or hf_token_file().exists()
+
+
+def act_hf_token(req):
+    token = (req.get("token") or "").strip()
+    if not HF_TOKEN_OK.match(token):
+        raise ValueError("Hugging Face 토큰 형식이 아닙니다 (hf_ 로 시작).")
+    path = hf_token_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token)
+    os.chmod(path, 0o600)
+    return {"ok": True, "path": str(path)}
+
+
+def kimodo_rels(name, n):
+    return [f"kimodo/{name}"] if n == 1 else [f"kimodo/{name}_{i:02d}" for i in range(n)]
+
+
+def act_kimodo(req):
+    if not KIMODO_PY.exists():
+        raise ValueError("Kimodo 환경이 없습니다. scripts/setup.sh 를 다시 실행하세요.")
+    prompt = " ".join((req.get("prompt") or "").split())
+    if not prompt:
+        raise ValueError("동작 설명(prompt)을 입력하세요.")
+    if len(prompt) > 2000:
+        raise ValueError("Prompt가 너무 깁니다.")
+    name = (req.get("name") or "").strip() or f"kimodo_{time.strftime('%Y%m%d_%H%M%S')}"
+    if not NAME_OK.match(name):
+        raise ValueError("이름: 영문/숫자/_ . - 만 사용하세요.")
+    model = req.get("model") or "kimodo-soma-rp"
+    if model not in KIMODO_MODELS:
+        raise ValueError("Unknown Kimodo model.")
+    n = int(req.get("num_samples", 1))
+    steps = int(req.get("steps", 100))
+    durations = str(req.get("duration", "5")).split()
+    if not (1 <= n <= 16 and 10 <= steps <= 1000 and durations
+            and all(re.fullmatch(r"\d+(\.\d+)?", d) and 0.5 <= float(d) <= 60 for d in durations)):
+        raise ValueError("샘플 1–16개, 길이 0.5–60초, diffusion steps 10–1000 범위로 입력하세요.")
+    rels = kimodo_rels(name, n)
+    if any((HUMAN_DIR / f"{r}.bvh").exists() for r in rels) and not req.get("overwrite"):
+        raise ValueError(f"'{name}' 이(가) 이미 있습니다. 다른 이름을 쓰세요.")
+    args = [KIMODO_PY, TOOLS / "kimodo_gen.py", "--name", name, "--prompt", prompt, "--duration", " ".join(durations),
+            "--num-samples", n, "--steps", steps, "--model", model, "--work-dir", RUNS / "kimodo" / name,
+            "--out-dir", KIMODO_OUT]
+    if str(req.get("seed", "")).strip():
+        args += ["--seed", int(req["seed"])]
+    if req.get("text_encoder_cpu"):
+        args.append("--text-encoder-cpu")
+    if req.get("no_postprocess"):
+        args.append("--no-postprocess")
+    return start_job("kimodo", [{"cmd": [str(a) for a in args], "env": gpu_env()}],
+                     {"name": name, "rels": rels, "prompt": prompt, "auto_retarget": bool(req.get("auto_retarget"))})
+
+
+def hold_status(robot):
+    """What is in Data/hold for this robot: HOLD ships G1 trajectories only."""
+    if robot != "unitree_g1":
+        return {"supported": False}
+    files = sorted(HOLD_G1.rglob("*.h5")) if HOLD_G1.exists() else []
+    real = []
+    for f in files:
+        try:
+            with open(f, "rb") as fh:
+                if not fh.read(24).startswith(b"version https://git-lfs"):
+                    real.append(f)
+        except OSError:
+            pass
+    _, npz_dir = robot_paths(robot)
+    subsets = {}
+    for f in files:
+        sub = f.relative_to(HOLD_G1).parts[0]
+        ent = subsets.setdefault(sub, {"files": 0, "downloaded": 0})
+        ent["files"] += 1
+        ent["downloaded"] += f in real
+    imported = len(list((npz_dir / "hold").rglob("*.npz"))) if (npz_dir / "hold").exists() else 0
+    return {"supported": True, "cloned": HOLD_G1.exists(), "files": len(files), "downloaded": len(real),
+            "subsets": subsets, "imported": imported}
+
+
+def act_hold_import(req):
+    robot = req.get("robot", "unitree_g1")
+    cfg = robot_cfg(robot)
+    st = hold_status(robot)
+    if not st["supported"]:
+        raise ValueError("HOLD에는 G1 궤적만 있습니다.")
+    if not st["files"]:
+        raise ValueError("Data/hold 가 없습니다. README의 HOLD 다운로드 명령으로 먼저 받으세요.")
+    if not st["downloaded"]:
+        raise ValueError('G1 궤적이 아직 LFS 포인터입니다: git -C Data/hold lfs pull --include="data/g1/**"')
+    subsets = [str(x) for x in req.get("subsets") or []]
+    if not subsets or any(x not in st["subsets"] for x in subsets):
+        raise ValueError("가져올 폴더(locomotion / teleop)를 고르세요.")
+    _, npz_dir = robot_paths(robot)
+    args = [TOOLS / "hold_g1_to_npz.py", "--src", HOLD_G1, "--out-dir", npz_dir / "hold",
+            "--output-fps", float(req.get("output_fps", 50)), "--joint-names-json", json.dumps(cfg["joints"]),
+            "--subset", *subsets]
+    if not req.get("mirrored", True):
+        args.append("--no-mirrored")
+    if not req.get("overwrite"):
+        args.append("--skip-existing")
+    return start_job("retarget", [{"cmd": uv_run(SUPERMIMIC, *args)}], {"robot": robot, "hold": subsets})
+
+
 def act_retarget(req):
     robot = req.get("robot", "unitree_g1")
     cfg = robot_cfg(robot)
@@ -573,7 +695,8 @@ def env_status():
     return {"uv": bool(uv_bin()), "gpu": gpu,
             "soma": (SOMA / "app").exists(), "soma_env": (SOMA / ".venv").exists(), "soma_lfs": lfs_ok(),
             "supermimic": (SUPERMIMIC / "src").exists() and (MJLAB / "src").exists(),
-            "supermimic_env": (SUPERMIMIC / ".venv").exists()}
+            "supermimic_env": (SUPERMIMIC / ".venv").exists(),
+            "kimodo": (KIMODO / "kimodo").exists(), "kimodo_env": KIMODO_PY.exists(), "hf_token": hf_token_present()}
 
 
 # ----------------------------------------------------------------------------- http
@@ -612,10 +735,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(body)
             elif url.path == "/api/state":
                 self.reply({"robots": {k: {"label": v["label"], "tasks": v["tasks"]} for k, v in ROBOTS.items()},
+                            "kimodo_models": KIMODO_MODELS,
                             "env": env_status(), "port": APP["port"], "root": str(ROOT),
                             "human_dir": str(HUMAN_DIR.relative_to(ROOT)), "robot_dir": str(ROBOT_DIR.relative_to(ROOT))})
             elif url.path == "/api/bvh":
                 self.reply({"files": list_bvh(q.get("robot", "unitree_g1"))})
+            elif url.path == "/api/hold":
+                self.reply(hold_status(q.get("robot", "unitree_g1")))
             elif url.path == "/api/motions":
                 self.reply({"files": list_motions(q.get("robot", "unitree_g1"))})
             elif url.path == "/api/csv":
@@ -677,7 +803,8 @@ class Handler(BaseHTTPRequestHandler):
             path = urlparse(self.path).path
             actions = {"/api/retarget": act_retarget, "/api/convert": act_convert, "/api/preview": act_preview,
                        "/api/soma_viewer": act_soma_viewer, "/api/import_samples": act_import_samples,
-                       "/api/train": act_train, "/api/play": act_play}
+                       "/api/train": act_train, "/api/play": act_play, "/api/kimodo": act_kimodo,
+                       "/api/hf_token": act_hf_token, "/api/hold_import": act_hold_import}
             if path in actions:
                 return self.reply(actions[path](req))
             if path == "/api/stop":
@@ -705,6 +832,8 @@ def selftest():
     info = bvh_info(bvh)
     assert info["frames"] == 240 and abs(info["fps"] - 120) < 0.01 and abs(info["duration"] - 2.0) < 0.01, info
     assert NAME_OK.match("g1_run-1.a") and not NAME_OK.match("../x") and not NAME_OK.match("")
+    assert kimodo_rels("w", 1) == ["kimodo/w"] and kimodo_rels("w", 2) == ["kimodo/w_00", "kimodo/w_01"]
+    assert HF_TOKEN_OK.match("hf_" + "a1" * 15) and not HF_TOKEN_OK.match("hf_x; rm -rf /")
     job = Job("t", [{"cmd": ["sh", "-c", "echo one; printf 'two\\rthree\\n'; exit 0"]}])
     job.thread.join(10)
     snap = job.snapshot()

@@ -7,3 +7,6 @@
 [submodule "soma-retargeter"]
 	path = soma-retargeter
 	url = https://github.com/NVIDIA/soma-retargeter.git
+[submodule "kimodo"]
+	path = kimodo
+	url = https://github.com/nv-tlabs/kimodo.git
