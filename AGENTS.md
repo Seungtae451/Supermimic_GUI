@@ -196,6 +196,7 @@ Report in their language, briefly:
 | uv cannot download Python 3.12/3.13 | `UV_PYTHON_INSTALL_MIRROR=<mirror>` (**ASK**) or have python3.12 and python3.13 installed system-wide. |
 | `OSError: [Errno 98] Address already in use` | Another GUI is on 7870: `curl -s http://127.0.0.1:7870/api/state` — if it is this app, reuse it; otherwise start with `--port 7871`. |
 | Page opens but **환경** shows red items | Use the Step 4 check to see which; re-run `bash scripts/setup.sh`. |
+| Play: `does not fit the installed SuperMimic version` | The run was trained before the SuperMimic update to 278681e (actor input changed). Tell the person to train a new run; only if they need the old one, `git -C supermimic checkout 5fb9229` for viewing, then `git submodule update`. |
 | Kimodo: `Hugging Face refused the download (401/403)` | Token wrong or Llama 3 license not approved yet (Step 5). |
 | Kimodo: download timeout | huggingface.co blocked: **ASK** for a company mirror and restart the GUI with `HF_ENDPOINT=<mirror>`; otherwise use tabs 1–3 with BVH / HOLD data. |
 | Preview render fails with `eglQueryString` / EGL errors | Preview videos render on the GPU through EGL, which comes with the NVIDIA driver. On a machine without an NVIDIA GPU, skip previews (retargeting itself works on CPU). With a GPU, check that `libEGL_nvidia.so*` exists (`ldconfig -p \| grep EGL_nvidia`); if not, the driver install is incomplete: tell the person. |

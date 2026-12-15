@@ -77,10 +77,20 @@ def main():
 
     env = RslRlVecEnvWrapper(ManagerBasedRlEnv(cfg=env_cfg, device=device))
     wm = build_world_model(runner_cfg, env, device)
-    wm.load_bundle(torch.load(ckpt / "world_model.pt", map_location=device))
+    try:
+        wm.load_bundle(torch.load(ckpt / "world_model.pt", map_location=device))
+        actor = build_actor(runner_cfg, wm, device)
+        actor.load_state_dict(torch.load(ckpt / "actor.pt", map_location=device))
+    except RuntimeError as exc:
+        if "size mismatch" not in str(exc) and "Missing key" not in str(exc):
+            raise
+        raise SystemExit(
+            f"[ERROR] {ckpt} does not fit the installed SuperMimic version.\n"
+            "        SuperMimic 2026-12-09 (278681e) changed the actor input, so runs trained with the earlier\n"
+            "        version (5fb9229) no longer load. Train a new run, or play this one with the old code:\n"
+            "        git -C supermimic checkout 5fb9229  (back to the current version: git submodule update)"
+        ) from None
     wm.dynamics.eval()
-    actor = build_actor(runner_cfg, wm, device)
-    actor.load_state_dict(torch.load(ckpt / "actor.pt", map_location=device))
     actor.eval()
     wm_vis_model = create_wm_vis_model(env.unwrapped.sim.mj_model)
     common = dict(env=env, actor=actor, dynamics=wm.dynamics, representation=wm.representation,

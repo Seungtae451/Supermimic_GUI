@@ -80,6 +80,7 @@ bash scripts/run_gui.sh      # 브라우저에서 http://127.0.0.1:7870/ 이 열
 - 사내 PyPI 미러만 쓸 수 있으면: `PYPI_MIRROR=https://<미러>/.../simple bash scripts/setup.sh`
 - 동작 생성(Kimodo)은 처음 한 번 Hugging Face 토큰이 필요합니다 ([매뉴얼 2.5](docs/MANUAL.md#25-kimodo-를-위한-hugging-face-토큰-처음-한-번)). 필요 없으면 `SKIP_KIMODO=1 bash scripts/setup.sh`.
 - 업데이트: `git pull && git submodule update --init --recursive && bash scripts/setup.sh`
+  - 2026-12-15: SuperMimic을 최신(278681e)으로 올렸습니다. 정책 입력이 바뀌어 **이전 버전으로 학습한 run은 시뮬레이션에서 열리지 않습니다** (새로 학습하세요. [매뉴얼 2.3](docs/MANUAL.md#23-업데이트)).
 
 ## 상세 문서
 
