@@ -96,6 +96,10 @@ git submodule update --init --recursive
 bash scripts/setup.sh        # 이미 있는 환경은 빠르게 넘어갑니다
 ```
 
+**2026-12-15 업데이트 주의**: 공식 SuperMimic 을 최신(`278681e`, 2026-12-09)으로 올렸습니다. 정책(actor)이 직전 동작(last action)도 입력으로 받도록 바뀌어,
+**이전 버전(`5fb9229`)으로 학습한 run 의 체크포인트는 새 버전에서 열리지 않습니다.** 새로 학습하는 것을 권장합니다.
+이전 run 을 꼭 봐야 하면 `git -C supermimic checkout 5fb9229` 후 시뮬레이션을 열고, 끝나면 `git submodule update` 로 돌아옵니다.
+
 ### 2.4 회사 네트워크에서 설치할 때
 
 | 상황 | 방법 |
@@ -549,6 +553,7 @@ bash scripts/run_gui.sh --port 7871 # 또는 다른 포트
 | 메시지 | 원인과 해결 |
 |---|---|
 | `No checkpoint yet. The first one is written after save_interval iterations.` | 아직 첫 체크포인트 전. **저장 간격** 만큼 학습될 때까지 대기 |
+| `... does not fit the installed SuperMimic version` | 이전 SuperMimic 버전으로 학습한 run. 2.3 의 업데이트 주의 참고 |
 | `This run has no run_config.json yet` | 학습이 제대로 시작되지 않은 run. 로그(`runs/<이름>/stdout.log`) 확인 |
 | 뷰어가 빈 화면 | 첫 실행 컴파일 중이거나, 원격에서 8090 SSH 터널이 없음 |
 | **MuJoCo 창** 이 안 열림 | 모니터 없는 서버. Viser 를 쓰세요 |
