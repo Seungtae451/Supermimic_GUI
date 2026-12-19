@@ -37,6 +37,10 @@ DEFAULTS = {
     "hr2_python": str(HR2 / ".venv/bin/python"),
     "urdf": str(HOME / "stkim_ws/stkim_ws/humanoid_v10/urdf/humanoid_v9.urdf"),
     "torso_r_weight": 20.0,
+    # HR2 soma-v10/umr-v10/runtime.sh environment (its V10_UMR_* variables); built by tools/f26_runtimes_setup.sh.
+    "umr_python_env": str(HOME / "stkim_ws/f26_runtimes/umr-py312"),
+    "umr_extra_packages": str(HOME / "stkim_ws/f26_runtimes/umr-extra"),
+    "umr_embree_lib": str(HOME / "stkim_ws/f26_runtimes/embree/lib"),
     # SOMA retargeting scales human root motion by this factor for F26 (source_audit soma_scale); Kimodo batch paths
     # are authored at robot_speed / soma_scale so the retargeted clip moves at the requested robot speed.
     "soma_scale": 0.7031,
@@ -77,6 +81,14 @@ def settings():
     return values
 
 
+def runtime_env(cfg=None):
+    """V10_UMR_* variables for HR2 runtime.sh, so its Python env lives outside /tmp (survives reboots)."""
+    cfg = cfg or settings()
+    return {"V10_UMR_PYTHON_ENV": str(Path(cfg["umr_python_env"]).expanduser()),
+            "V10_UMR_EXTRA_PACKAGES": str(Path(cfg["umr_extra_packages"]).expanduser()),
+            "V10_UMR_EMBREE_LIB": str(Path(cfg["umr_embree_lib"]).expanduser())}
+
+
 def paths(cfg=None):
     cfg = cfg or settings()
     hr2 = Path(cfg["hr2"]).expanduser()
@@ -94,7 +106,8 @@ def status():
     except (ValueError, OSError):
         return {"f26_settings": False}
     return {"f26_hr2": p["hr2"].is_dir(), "f26_robot": p["robot_xml"].is_file(),
-            "f26_retarget": p["retarget"].is_file() and p["runtime"].is_file(),
+            "f26_retarget": p["retarget"].is_file() and p["runtime"].is_file()
+            and (Path(runtime_env()["V10_UMR_PYTHON_ENV"]) / "bin/python").exists(),
             "f26_umr": p["umr_checkout"].is_dir(), "f26_smplx": p["smplx_model"].is_file(),
             "f26_sm_python": p["sm_python"].is_file(),
             "f26_train": (p["sm_dir"] / "train_velocity.py").is_file()
@@ -143,7 +156,7 @@ def soma_base_steps(p, cfg, rels, human_dir, run_dir, csv_dir, npz_dir, jobs, de
     ids = [clip_id(r) for r in rels]
     hr2, sm, hpy, runtime, r = str(p["hr2"]), str(p["sm_python"]), str(p["hr2_python"]), str(p["runtime"]), str(run_dir)
     xml = str(p["robot_xml"])
-    env = {"F26_HR2": hr2}
+    env = {"F26_HR2": hr2, **runtime_env(cfg)}
 
     def sm_step(*args, cwd=hr2):
         return {"cmd": [sm, *map(str, args)], "cwd": cwd, "env": env, "unset": NO_PYTHONPATH}
@@ -219,7 +232,7 @@ def retarget_steps(rels, human_dir, run_dir, csv_dir, npz_dir, jobs=3, device="c
                  "--run", str(run_dir), "--model", str(p["smplx_model"]), "--umr", str(p["umr_checkout"]),
                  "--device", device, "--jobs", str(jobs), "--stage", "both",
                  *clip_args],
-         "cwd": str(p["hr2"]), "unset": NO_PYTHONPATH},
+         "cwd": str(p["hr2"]), "env": runtime_env(cfg), "unset": NO_PYTHONPATH},
         {"cmd": [str(p["sm_python"]), "-u", str(TOOLS / "f26_to50hz.py"), "--hr2", str(p["hr2"]),
                  "--source", method, "--umr", str(run_dir / "umr"), "--seeds", str(run_dir / "seeds"),
                  "--work-dir", str(run_dir / "soma30"), "--out-dir", str(npz_dir),
