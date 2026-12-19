@@ -557,7 +557,9 @@ def act_retarget(req):
     if is_f26(robot):
         return act_retarget_f26(robot, rels, req)
     if not (SOMA / "app" / "bvh_to_csv_converter.py").exists():
-        raise ValueError("soma-retargeter/ is empty. Run scripts/setup.sh (git submodule update --init).")
+        hint = (" 이 PC에서는 위쪽 로봇 선택을 F26으로 바꾸면 SOMA(v10 IK)로 리타게팅합니다."
+                if F26.status().get("f26_retarget") else "")
+        raise ValueError("soma-retargeter/ is empty. Run scripts/setup.sh (git submodule update --init)." + hint)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     stage = RUNS / "stage" / f"retarget_{stamp}"
     csv_dir, npz_dir = robot_paths(robot)
@@ -773,6 +775,13 @@ def act_play(req):
                      {"run": name, "port": int(req.get("port", 8090)), "viewer": req.get("viewer", "viser")})
 
 
+def default_robot():
+    """G1 needs the soma-retargeter submodule; on a machine that only has the F26 pipeline, start in F26 mode."""
+    if not (SOMA / "app" / "bvh_to_csv_converter.py").exists() and F26.status().get("f26_retarget"):
+        return F26.ROBOT
+    return next(iter(ROBOTS))
+
+
 def env_status():
     def lfs_ok():
         """True once `git lfs pull` replaced the SOMA G1 model pointer with the real file."""
@@ -838,7 +847,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply({"robots": {k: {"label": v["label"], "tasks": v["tasks"], "kind": v.get("kind", "mjlab")}
                                        for k, v in ROBOTS.items()},
                             "f26": {k: str(v) for k, v in F26.settings().items()},
-                            "kimodo_models": KIMODO_MODELS,
+                            "kimodo_models": KIMODO_MODELS, "default_robot": default_robot(),
                             "env": env_status(), "port": APP["port"], "root": str(ROOT),
                             "human_dir": str(HUMAN_DIR.relative_to(ROOT)), "robot_dir": str(ROBOT_DIR.relative_to(ROOT))})
             elif url.path == "/api/bvh":

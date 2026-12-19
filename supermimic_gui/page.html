@@ -293,7 +293,7 @@ function setTab(t){S.tab=t;document.querySelectorAll('.tab').forEach(b=>b.classL
 async function boot(){
   const st=await api('/api/state');S.robots=st.robots;S.env=st.env;S.f26=st.f26;
   $('robot').replaceChildren(...Object.entries(st.robots).map(([k,v])=>new Option(v.label,k)));
-  S.robot=st.robots[localStorage.robot]?localStorage.robot:Object.keys(st.robots)[0];$('robot').value=S.robot;
+  S.robot=st.robots[localStorage.robot]?localStorage.robot:(st.robots[st.default_robot]?st.default_robot:Object.keys(st.robots)[0]);$('robot').value=S.robot;
   $('gmodel').replaceChildren(...Object.entries(st.kimodo_models||{}).map(([k,v])=>new Option(v,k)));
   renderEnv();fillTasks();
   setTab(localStorage.tab||'retarget');
