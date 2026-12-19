@@ -57,7 +57,7 @@ HOLD_G1 = ROOT / "Data" / "hold" / "data" / "g1"  # git clone of rai-opensource/
 KIMODO_MODELS = {"kimodo-soma-rp": "SOMA-RP v1.2 (권장)", "kimodo-soma-seed": "SOMA-SEED v1.1"}
 HF_TOKEN_OK = re.compile(r"^hf_[A-Za-z0-9]{20,}$")
 PREVIEWS = RUNS / "previews"
-RESERVED = ("previews", "stage", "configs", "kimodo", "f26_retarget")  # runs/ folders that are not training runs
+RESERVED = ("previews", "stage", "configs", "kimodo", "f26_retarget", "trash")  # runs/ folders that are not training runs
 LOCK = threading.RLock()
 NAME_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\r")
@@ -607,6 +607,41 @@ def act_retarget_f26(robot, rels, req):
                      log_file=None)
 
 
+def act_delete_clip(req):
+    """Move generated Kimodo clips (BVH + prompt json + every robot's csv/npz/preview) to runs/trash/<stamp>/.
+
+    Moved, not unlinked, so a mistaken delete can be undone by moving the files back."""
+    rels = [str(r) for r in req.get("rels") or []]
+    if not rels:
+        raise ValueError("삭제할 클립을 고르세요.")
+    for r in rels:
+        if not r.startswith("kimodo/"):
+            raise ValueError(f"생성한 클립(kimodo/)만 삭제할 수 있습니다: {r}")
+        if not rel_ok(HUMAN_DIR, f"{r}.bvh").is_file():
+            raise ValueError(f"Missing BVH: {r}")
+    for kind in ("kimodo", "retarget"):
+        job = JOBS.get(kind)
+        if job and job.running():
+            raise ValueError("생성/리타게팅 작업이 끝난 뒤에 삭제하세요.")
+    trash = RUNS / "trash" / time.strftime("%Y%m%d_%H%M%S")
+    moved = []
+
+    def move(src, dst):
+        if src.exists() or src.is_symlink():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+            moved.append(str(dst.relative_to(ROOT)))
+    for r in rels:
+        for ext in (".bvh", ".json"):
+            move(rel_ok(HUMAN_DIR, r + ext), trash / "human_soma_data" / (r + ext))
+        for robot in ROBOTS:
+            csv_dir, npz_dir = robot_paths(robot)
+            move(rel_ok(csv_dir, f"{r}.csv"), trash / "robot_data" / robot / "csv" / f"{r}.csv")
+            move(rel_ok(npz_dir, f"{r}.npz"), trash / "robot_data" / robot / "npz" / f"{r}.npz")
+            move(rel_ok(PREVIEWS / robot, f"{r}.mp4"), trash / "previews" / robot / f"{r}.mp4")
+    return {"ok": True, "trash": str(trash.relative_to(ROOT)), "moved": moved}
+
+
 def act_convert(req):
     robot = req.get("robot", "unitree_g1")
     cfg = robot_cfg(robot)
@@ -929,7 +964,7 @@ class Handler(BaseHTTPRequestHandler):
                        "/api/soma_viewer": act_soma_viewer, "/api/import_samples": act_import_samples,
                        "/api/train": act_train, "/api/play": act_play, "/api/kimodo": act_kimodo,
                        "/api/hf_token": act_hf_token, "/api/hold_import": act_hold_import,
-                       "/api/f26_onnx": act_f26_onnx}
+                       "/api/f26_onnx": act_f26_onnx, "/api/delete_clip": act_delete_clip}
             if path in actions:
                 return self.reply(actions[path](req))
             if path == "/api/stop":

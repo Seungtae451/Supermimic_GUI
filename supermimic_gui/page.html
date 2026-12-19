@@ -103,7 +103,7 @@ body.f26 .g1only,body:not(.f26) .f26only{display:none!important}
 <main id="tab-gen" class="hide">
  <aside>
   <div class="h"><span>생성한 모션 (Kimodo)</span><span class="r" id="gcount"></span></div>
-  <div class="tools"><button id="greload">새로고침</button><button id="gtoret" title="선택한 생성 모션을 리타게팅 탭에서 엽니다">리타게팅 탭으로</button></div>
+  <div class="tools"><button id="greload">새로고침</button><button id="gtoret" title="선택한 생성 모션을 리타게팅 탭에서 엽니다">리타게팅 탭으로</button><button id="gdel" class="danger" title="선택한 생성 클립과 그 리타게팅 결과(csv/npz/미리보기)를 runs/trash/ 로 옮깁니다">삭제</button></div>
   <div class="list" id="glist"></div>
  </aside>
  <div class="center">
@@ -570,6 +570,14 @@ const BV={b:null,frames:null,rel:null,t0:0,play:true,f:0,yaw:0.6,pitch:0.25,zoom
   $('gseek').oninput=()=>{BV.f=+$('gseek').value;BV.play=false;$('gplay').textContent='▶'};
   BV.draw()})();
 $('greload').onclick=loadBvh;
+let gdelArm=null;
+$('gdel').onclick=async()=>{const b=$('gdel');if(!S.gcur){toast('삭제할 클립을 고르세요','err');return}
+  if(gdelArm!==S.gcur){gdelArm=S.gcur;b.textContent='한 번 더 누르면 삭제';setTimeout(()=>{if(gdelArm){gdelArm=null;b.textContent='삭제'}},4000);return}
+  const rel=gdelArm;gdelArm=null;b.textContent='삭제';
+  try{const r=await api('/api/delete_clip',{rels:[rel]});toast(`${rel.slice(7)} 삭제 (복구: ${r.trash})`,'good');
+    S.bsel.delete(rel);S.gcur=null;if(BV.rel===rel){BV.b=null;BV.rel=null;$('gctl').classList.add('hide');$('gmsg').classList.remove('hide');
+      $('gmsg').firstElementChild.innerHTML='<h2>생성 동작 미리보기</h2>왼쪽에서 생성한 모션을 고르세요.'}
+    $('gtitle').textContent='텍스트로 사람 동작 만들기';await loadBvh()}catch(e){toast(e.message,'err')}};
 $('gtoret').onclick=()=>{if(S.gcur){S.bsel.add(S.gcur);setTab('retarget');showBvh(S.gcur)}else setTab('retarget')};
 $('hfsave').onclick=async()=>{try{await api('/api/hf_token',{token:$('hftoken').value});$('hftoken').value='';toast('Hugging Face 토큰을 저장했습니다','good');
   S.env=(await api('/api/state')).env;renderEnv()}catch(e){toast(e.message,'err')}};
