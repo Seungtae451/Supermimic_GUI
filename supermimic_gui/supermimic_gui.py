@@ -600,7 +600,7 @@ def act_retarget_f26(robot, rels, req):
     steps = F26.retarget_steps(rels, HUMAN_DIR, run_dir, csv_dir, npz_dir, jobs=int(req.get("jobs", 3)),
                                device=req.get("device", "cuda"), method=req.get("method", "soma"))
     for s in steps:
-        s.setdefault("env", gpu_env())
+        s["env"] = {**gpu_env(), **s.get("env", {})}
     for r in rels[: max(0, int(req.get("previews", 0)))]:
         steps.append(preview_step(robot, r, allow_fail=True))
     return start_job("retarget", steps, {"robot": robot, "rels": rels, "run": str(run_dir.relative_to(ROOT))},
@@ -723,6 +723,8 @@ def act_train_f26(robot, task, name, run_dir, npz_dir, files, req):
     if (run_dir / "run_config.json").exists() or (run_dir / "checkpoint.pt").exists():
         raise ValueError(f"Run '{name}' already exists. Pick another name.")
     files = [f for f in files if not f.name.endswith(".partial.npz")]
+    rejected = F26.qa_excluded(npz_dir)  # failed the base-pipeline QA: viewable, but not trained on
+    files = [f for f in files if f.relative_to(npz_dir).with_suffix("").as_posix() not in rejected]
     if not files and not req.get("include_base", True):
         raise ValueError("학습할 F26 모션이 없습니다. 리타게팅하거나 '기본 레퍼런스 세트 포함'을 켜세요.")
     own = [(f.relative_to(npz_dir).with_suffix("").as_posix(), f) for f in files]
@@ -996,6 +998,12 @@ def selftest():
     assert F26.checkpoints(tmp / "f26") == ["checkpoint.pt", "checkpoint-10000.pt", "checkpoint-2000.pt"]
     assert F26.onnx_step(tmp / "f26", tmp / "f26" / "checkpoint-2000.pt")["cmd"][4].endswith("policy_2000.onnx")
     assert F26.ROBOT in ROBOTS and len(F26.JOINTS) == 26
+    for tool in ("retarget_torsofix", "clear_arm_contacts", "seed_to_qpos_noumr", "convert_all", "audit50", "stretch",
+                 "elbow_stats", "human_knees", "seed_audit_bones", "human_spine", "torso_pitch_folder", "qa"):
+        assert (F26.BASE / f"{tool}.py").is_file(), tool
+    (tmp / "f26" / "retarget_methods.json").write_text(json.dumps({"kimodo/a": {"qa_ok": False}, "kimodo/b": {"qa_ok": True},
+                                                                   "kimodo/c": {"method": "umr"}}))
+    assert F26.qa_excluded(tmp / "f26" / "npz") == {"kimodo/a"}
     try:
         import numpy as np
         p = tmp / "x.npz"

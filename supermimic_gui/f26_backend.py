@@ -33,6 +33,10 @@ DEFAULTS = {
     "sm_python": "/tmp/cocelo-supermimic-official/supermimic/.venv/bin/python",
     "umr_checkout": "/tmp/v10-umr",
     "smplx_model": str(HOME / "stkim_ws/stkim_ws/neural_motion_retargeting/.cache/official/human/assets/SMPLX_NEUTRAL.npz"),
+    # "soma" method = the training base motions' pipeline: HR2's own .venv (audit_motion, prepare_motions) + v10 URDF.
+    "hr2_python": str(HR2 / ".venv/bin/python"),
+    "urdf": str(HOME / "stkim_ws/stkim_ws/humanoid_v10/urdf/humanoid_v9.urdf"),
+    "torso_r_weight": 20.0,
     # Kimodo's own python; on ARM64 install Kimodo yourself and point this at its venv (setup.sh is x86_64-only).
     "kimodo_python": str(ROOT / "kimodo/.venv/bin/python"),
     "base_motions": str(GUI_RUNS / "20261206-230000-velocity-bones547-88x3-style30/motions50"),
@@ -74,7 +78,7 @@ def paths(cfg=None):
     cfg = cfg or settings()
     hr2 = Path(cfg["hr2"]).expanduser()
     p = {k: Path(str(cfg[k])).expanduser() for k in ("sm_python", "umr_checkout", "smplx_model", "kimodo_python",
-                                                    "base_motions", "style_cycles", "gait_targets")}
+                                                    "base_motions", "style_cycles", "gait_targets", "hr2_python", "urdf")}
     p.update(hr2=hr2, sm_dir=hr2 / "supermimic-v10", robot_xml=hr2 / "soma-v10/umr-v10/v10.xml",
              runtime=hr2 / "soma-v10/umr-v10/runtime.sh", retarget=hr2 / "planner-v10/retarget.py")
     return p
@@ -114,22 +118,94 @@ def write_manifest(path, rels):
 
 
 METHODS = {"soma": "SOMA만 (v10 IK)", "umr": "SOMA + UMR"}
+BASE = TOOLS / "f26_base"  # copies of the tools that built the training base motions (see reference_pipeline.sh)
+
+
+def methods_record(npz_dir):
+    """retarget_methods.json next to npz_dir: {rel: {"method": ..., "qa_ok": ...}}."""
+    record = Path(npz_dir).parent / "retarget_methods.json"
+    return json.loads(record.read_text(encoding="utf-8")) if record.is_file() else {}
+
+
+def qa_excluded(npz_dir):
+    """Clips the base-pipeline QA rejected (kept on disk for viewing, left out of training)."""
+    return {rel for rel, r in methods_record(npz_dir).items() if r.get("qa_ok") is False}
+
+
+def soma_base_steps(p, cfg, rels, human_dir, run_dir, csv_dir, npz_dir, jobs, device):
+    """The 20261206-050000-tracking-bones-diverse pipeline (f26_base/reference_pipeline.sh) for the given clips:
+    SOMA IK with the knee (+3 deg lower limit) / elbow-calibration / torso (TORSO_R_WEIGHT) fixes -> arm-contact
+    clear -> audit_motion grounding -> qpos (no UMR) -> 50 Hz + velocity_command (prepare_motions.convert) ->
+    stretch to the F26 joint-speed limits -> audit -> QA (elbow, knee snaps, torso lean, waist jumps, audit, stretch)."""
+    ids = [clip_id(r) for r in rels]
+    hr2, sm, hpy, runtime, r = str(p["hr2"]), str(p["sm_python"]), str(p["hr2_python"]), str(p["runtime"]), str(run_dir)
+    xml = str(p["robot_xml"])
+    env = {"F26_HR2": hr2}
+
+    def sm_step(*args, cwd=hr2):
+        return {"cmd": [sm, *map(str, args)], "cwd": cwd, "env": env, "unset": NO_PYTHONPATH}
+
+    def hr2_step(*args, cwd=hr2):
+        return {"cmd": [hpy, *map(str, args)], "cwd": cwd, "env": env, "unset": NO_PYTHONPATH}
+
+    def rt_step(*args):
+        return {"cmd": ["bash", runtime, *map(str, args)], "cwd": hr2, "env": env, "unset": NO_PYTHONPATH}
+
+    manifest = run_dir / "manifest.csv"
+    retarget = rt_step(BASE / "retarget_torsofix.py", "--manifest", manifest, "--source", human_dir, "--run", run_dir,
+                       "--model", p["smplx_model"], "--device", device, "--jobs", jobs, "--stage", "inputs",
+                       *[a for cid in ids for a in ("--clip", cid)])
+    retarget["before"] = lambda: write_manifest(manifest, rels)
+    retarget["env"] = {**env, "TORSO_R_WEIGHT": str(cfg["torso_r_weight"])}
+    elbow = rt_step(BASE / "elbow_stats.py", run_dir, run_dir / "elbow")
+    elbow["before"] = lambda: (run_dir / "elbow").mkdir(parents=True, exist_ok=True)
+    first_qpos = sm_step("-I", BASE / "seed_to_qpos_noumr.py", xml, run_dir / "grounded" / f"{ids[0]}.csv",
+                         run_dir / "umr_format" / f"{ids[0]}.npz")
+    first_qpos["before"] = lambda: (run_dir / "umr_format").mkdir(parents=True, exist_ok=True)
+    return [
+        retarget,
+        sm_step(BASE / "clear_arm_contacts.py", run_dir / "seeds", run_dir / "seeds_clear", run_dir / "arm_contacts.json"),
+        hr2_step(p["hr2"] / "soma-v10/audit_motion.py", "--mjcf", "umr-v10/v10.xml", "--urdf", p["urdf"],
+                 "--report", run_dir / "raw_audit.json", "--grounded-dir", run_dir / "grounded",
+                 *[run_dir / "seeds_clear" / f"{cid}.csv" for cid in ids], cwd=str(p["hr2"] / "soma-v10")),
+        first_qpos,
+        *[sm_step("-I", BASE / "seed_to_qpos_noumr.py", xml, run_dir / "grounded" / f"{cid}.csv",
+                  run_dir / "umr_format" / f"{cid}.npz") for cid in ids[1:]],
+        hr2_step(BASE / "convert_all.py", run_dir / "umr_format", run_dir / "motions50_x1", run_dir / "conversion_failed.json"),
+        sm_step("-I", BASE / "audit50.py", run_dir / "motions50_x1", xml, run_dir / "audit50_x1.json"),
+        hr2_step(BASE / "stretch.py", run_dir / "audit50_x1.json", run_dir / "umr_format", run_dir / "motions50_x1",
+                 run_dir / "motions50", run_dir / "stretch_factors.csv"),
+        sm_step("-I", BASE / "audit50.py", run_dir / "motions50", xml, run_dir / "audit50.json"),
+        elbow,
+        rt_step(BASE / "human_knees.py", run_dir),
+        sm_step(BASE / "seed_audit_bones.py", run_dir, run_dir / "grounded", run_dir / "seed_audit_grounded.json"),
+        rt_step(BASE / "human_spine.py", run_dir / "source_audit", run_dir / "human_spine.json", *ids),
+        sm_step(BASE / "torso_pitch_folder.py", run_dir / "torso_pitch.json", run_dir / "motions50",
+                cwd=str(p["sm_dir"])),
+        hr2_step("-I", BASE / "qa.py", run_dir),
+        sm_step("-u", TOOLS / "f26_publish.py", "--run", run_dir, "--out-dir", npz_dir, "--csv-dir", csv_dir,
+                "--clips-json", json.dumps(dict(zip(ids, rels)))),
+    ]
 
 
 def retarget_steps(rels, human_dir, run_dir, csv_dir, npz_dir, jobs=3, device="cuda", method="soma"):
     """Kimodo/SOMA BVH -> F26 50 Hz clips. Each call uses a new run_dir: retarget.py refuses changed inputs.
 
-    method "soma": retarget.py --stage inputs (SOMA v10 IK only), its 30 Hz CSV is converted directly.
+    method "soma": the training base motions' SOMA-only pipeline (soma_base_steps); QA failures are flagged, not deleted.
     method "umr":  retarget.py --stage both (SOMA seed + UMR), the UMR qpos is converted.
     """
-    p = paths()
+    cfg = settings()
+    p = paths(cfg)
     if device not in ("cuda", "cpu") or not 1 <= jobs <= 16 or method not in METHODS:
         raise ValueError("device must be cuda or cpu, jobs 1-16, method soma or umr.")
-    need = ("hr2", "retarget", "runtime", "smplx_model", "sm_python", "robot_xml") + (("umr_checkout",) if method == "umr" else ())
+    need = ("hr2", "retarget", "runtime", "smplx_model", "sm_python", "robot_xml") + \
+        (("umr_checkout",) if method == "umr" else ("hr2_python", "urdf"))
     missing = [k for k in need if not p[k].exists()]
     if missing:
         raise ValueError("F26 리타게팅에 필요한 경로가 없습니다: " + ", ".join(f"{k}={p[k]}" for k in missing)
                          + " (f26_settings.json 확인)")
+    if method == "soma":
+        return soma_base_steps(p, cfg, rels, human_dir, run_dir, csv_dir, npz_dir, jobs, device)
     ids = [clip_id(r) for r in rels]
     manifest = run_dir / "manifest.csv"
     clip_args = [a for cid in ids for a in ("--clip", cid)]
@@ -138,7 +214,7 @@ def retarget_steps(rels, human_dir, run_dir, csv_dir, npz_dir, jobs=3, device="c
         {"before": lambda: write_manifest(manifest, rels),
          "cmd": ["bash", str(p["runtime"]), str(p["retarget"]), "--manifest", str(manifest), "--source", str(human_dir),
                  "--run", str(run_dir), "--model", str(p["smplx_model"]), "--umr", str(p["umr_checkout"]),
-                 "--device", device, "--jobs", str(jobs), "--stage", "inputs" if method == "soma" else "both",
+                 "--device", device, "--jobs", str(jobs), "--stage", "both",
                  *clip_args],
          "cwd": str(p["hr2"]), "unset": NO_PYTHONPATH},
         {"cmd": [str(p["sm_python"]), "-u", str(TOOLS / "f26_to50hz.py"), "--hr2", str(p["hr2"]),
