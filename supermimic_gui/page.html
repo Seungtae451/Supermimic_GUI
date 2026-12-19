@@ -140,7 +140,7 @@ body.f26 .g1only,body:not(.f26) .f26only{display:none!important}
    <div class="row2"><label class="field" style="grid-template-columns:60px 1fr"><span>배치 이름</span><input id="gbname" placeholder="예: walk_set1" spellcheck="false"></label>
     <label class="field" style="grid-template-columns:50px 1fr"><span>스타일</span><select id="gbstyle"><option value="walk">걷기</option><option value="run">달리기</option><option value="">기타</option></select></label></div>
    <div class="field" style="grid-template-columns:1fr"><span>프롬프트 (한 줄에 하나)</span><textarea id="gbprompts" rows="3" spellcheck="false">A person walks forward naturally.</textarea></div>
-   <label class="field" style="grid-template-columns:120px 1fr"><span>속도 (m/s)</span><input id="gbspeeds" value="0.2 0.4 0.6 0.8 1.0 1.2 1.4" spellcheck="false" title="공백으로 구분"></label>
+   <label class="field" style="grid-template-columns:120px 1fr"><span>로봇 속도 (m/s)</span><input id="gbspeeds" value="0.2 0.4 0.6 0.8 1.0 1.2 1.4" spellcheck="false" title="공백으로 구분"></label>
    <label class="field" style="grid-template-columns:120px 1fr"><span>yaw rate (rad/s)</span><input id="gbyaws" value="0" spellcheck="false" title="공백으로 구분. 예: -0.6 -0.3 0 0.3 0.6"></label>
    <div class="row2"><label class="field" style="grid-template-columns:60px 1fr"><span>길이(초)</span><input id="gbdur" type="number" min="1" max="30" step="0.5" value="6"></label>
     <label class="field" style="grid-template-columns:50px 1fr"><span>샘플</span><input id="gbn" type="number" min="1" max="8" value="2"></label></div>
@@ -533,7 +533,8 @@ function showGen(b){$('gtitle').textContent=b.rel.slice(7);BV.load(b.rel);
       tr.onclick=()=>{S.gcur=x.rel;renderGen();showGen(x)};return tr});
     const ok=same.filter(x=>x.qa_ok!==false&&x.npz).length;
     parts.push(el('div',{className:'ttl',style:'margin-top:10px'},[el('b',{textContent:`배치 ${dir.slice(7)||'kimodo'}: ${same.length}개, 학습 가능 ${ok}개`})]),
-      el('table',{className:'ct'},[el('tr',{},['클립','목표 v','실제 v','차이','목표 yaw','실제 yaw','QA'].map(t=>el('th',{textContent:t}))),...rows]))}
+      el('div',{className:'note',textContent:'* 리타게팅된 로봇 클립의 velocity_command 평균 (클립의 25–90 % 구간, 시작 가속과 끝 제외). 목표 v는 로봇 속도이고, Kimodo 경로는 목표 / soma_scale 로 만듭니다.'}),
+      el('table',{className:'ct'},[el('tr',{},['클립','목표 v','실제 v*','차이','목표 yaw','실제 yaw*','QA'].map(t=>el('th',{textContent:t}))),...rows]))}
   $('gbody').replaceChildren(...parts)}
 
 // ---------------- BVH viewer (Kimodo / SOMA human motion, drawn on a canvas)
@@ -625,7 +626,7 @@ $('gmode1').onclick=()=>setGMode('single');$('gmode2').onclick=()=>setGMode('bat
 $('gbstyle').onchange=()=>{const st=$('gbstyle').value;if(st==='run'){$('gbprompts').value='A person runs forward.';$('gbspeeds').value='1.2 1.4 1.6 1.8 2.0'}
   else if(st==='walk'){$('gbprompts').value='A person walks forward naturally.';$('gbspeeds').value='0.2 0.4 0.6 0.8 1.0 1.2 1.4'}gbCount()};
 setGMode(S.gmode);
-async function startBatch(){const body={name:$('gbname').value.trim(),prompts:$('gbprompts').value,speeds:$('gbspeeds').value,yaw_rates:$('gbyaws').value,
+async function startBatch(){const body={robot:S.robot,name:$('gbname').value.trim(),prompts:$('gbprompts').value,speeds:$('gbspeeds').value,yaw_rates:$('gbyaws').value,
   duration:+$('gbdur').value,num_samples:+$('gbn').value,ramp:+$('gbramp').value,style:$('gbstyle').value,seed:$('gseed').value,steps:+$('gsteps').value,
   model:$('gmodel').value,text_encoder_cpu:$('gcpu').checked,no_postprocess:$('gnopost').checked,auto_retarget:$('gauto').checked};
   if(!S.env.hf_token&&!confirmNoToken())return;

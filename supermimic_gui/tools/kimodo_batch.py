@@ -5,7 +5,8 @@ Runs inside kimodo/.venv. The Kimodo model (and its 8B text encoder) is loaded o
 generated with a dense root path constraint (Kimodo "root2d": smoothed root [x, z] plus heading [cos, sin] on every
 frame) built from a target forward speed (m/s) and yaw rate (rad/s, + = turn left). This is how one walking/running
 style prompt is turned into clips that cover a speed range, instead of hoping that words like "slowly" land on a
-speed.
+speed. `speed` is the robot speed; the path uses `path_speed` = speed / soma_scale (the GUI fills it in), because
+SOMA retargeting shrinks the human root motion by soma_scale (0.703 for F26).
 
     kimodo/.venv/bin/python supermimic_gui/tools/kimodo_batch.py --spec runs/kimodo/walk_set/spec.json
 
@@ -97,10 +98,11 @@ def main():
         name = job["name"]
         n_frames = int(round(float(job["duration"]) * fps))
         speed, yaw = float(job.get("speed", 0.0)), float(job.get("yaw_rate", 0.0))
+        path_speed = float(job.get("path_speed", speed))  # human speed; the retargeter scales it to `speed`
         print(f"[{j}/{len(jobs)}] {name}: '{job['prompt']}' {job['duration']} s, v={speed:.2f} m/s, "
-              f"yaw={yaw:+.2f} rad/s, x{job.get('num_samples', 1)}", flush=True)
+              f"yaw={yaw:+.2f} rad/s (human path {path_speed:.2f} m/s), x{job.get('num_samples', 1)}", flush=True)
         try:
-            xz, head = root_path(speed, yaw, n_frames, fps, float(job.get("ramp", 1.0)))
+            xz, head = root_path(path_speed, yaw, n_frames, fps, float(job.get("ramp", 1.0)))
             cons = [{"type": "root2d", "frame_indices": list(range(n_frames)), "smooth_root_2d": xz,
                      "global_root_heading": head}]
             (work / f"{name}_constraints.json").write_text(json.dumps(cons), encoding="utf-8")
@@ -128,7 +130,8 @@ def main():
                           "duration": job["duration"], "seed": job.get("seed"), "sample": i,
                           "diffusion_steps": int(spec.get("steps", 100)), "postprocess": bool(spec.get("postprocess", True)),
                           "batch": spec.get("batch"), "style": job.get("style"),
-                          "target_speed": speed, "target_yaw_rate": yaw, "ramp": float(job.get("ramp", 1.0)),
+                          "target_speed": speed, "target_yaw_rate": yaw, "path_speed": path_speed,
+                          "speed_scale": job.get("speed_scale", 1.0), "robot": job.get("robot"), "ramp": float(job.get("ramp", 1.0)),
                           "root_distance_m": round(dist, 3),
                           "created": dt.datetime.now().isoformat(timespec="seconds"), "file": f"{stem}.bvh",
                           "license_note": "Model weights: NVIDIA Open Model License. NVIDIA claims no ownership of outputs."}

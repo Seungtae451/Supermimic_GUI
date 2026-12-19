@@ -37,6 +37,9 @@ DEFAULTS = {
     "hr2_python": str(HR2 / ".venv/bin/python"),
     "urdf": str(HOME / "stkim_ws/stkim_ws/humanoid_v10/urdf/humanoid_v9.urdf"),
     "torso_r_weight": 20.0,
+    # SOMA retargeting scales human root motion by this factor for F26 (source_audit soma_scale); Kimodo batch paths
+    # are authored at robot_speed / soma_scale so the retargeted clip moves at the requested robot speed.
+    "soma_scale": 0.7031,
     # Kimodo's own python; on ARM64 install Kimodo yourself and point this at its venv (setup.sh is x86_64-only).
     "kimodo_python": str(ROOT / "kimodo/.venv/bin/python"),
     "base_motions": str(GUI_RUNS / "20261206-230000-velocity-bones547-88x3-style30/motions50"),

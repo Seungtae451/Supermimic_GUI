@@ -181,7 +181,8 @@ _CMD_CACHE = {}
 
 
 def npz_command(path):
-    """Mean forward speed (m/s) and yaw rate (rad/s) of a labeled F26 clip's velocity_command table, stdlib only."""
+    """Steady-state forward speed (m/s) and yaw rate (rad/s) of a labeled F26 clip: the mean of its velocity_command
+    table over 25-90 % of the clip, skipping the start-up ramp and the end. Standard library only."""
     try:
         key = (str(path), path.stat().st_mtime)
     except OSError:
@@ -203,8 +204,10 @@ def npz_command(path):
                         a = array.array(code)
                         a.frombytes(f.read())
                         n, c = shape
-                        val = {"vx": round(sum(a[i * c] for i in range(n)) / n, 3),
-                               "yaw": round(sum(a[i * c + 2] for i in range(n)) / n, 3)}
+                        lo, hi = (int(n * 0.25), max(int(n * 0.25) + 1, int(n * 0.9))) if n >= 20 else (0, n)
+                        rows = range(lo, hi)
+                        val = {"vx": round(sum(a[i * c] for i in rows) / len(rows), 3),
+                               "yaw": round(sum(a[i * c + 2] for i in rows) / len(rows), 3)}
     except (OSError, KeyError, ValueError, zipfile.BadZipFile, SyntaxError, IndexError):
         val = None
     _CMD_CACHE[key] = val
@@ -582,6 +585,13 @@ def act_kimodo_batch(req):
     out_dir = KIMODO_OUT / batch
     if out_dir.exists() and any(out_dir.glob("*.bvh")) and not req.get("overwrite"):
         raise ValueError(f"배치 '{batch}' 가 이미 있습니다. 다른 이름을 쓰세요.")
+    # speeds are robot speeds; the human path Kimodo follows is scaled up by the retargeter's root scale
+    robot = req.get("robot", "unitree_g1")
+    scale = float(F26.settings()["soma_scale"]) if is_f26(robot) else 1.0
+    if not 0.2 <= scale <= 2.0:
+        raise ValueError("soma_scale 설정값이 이상합니다.")
+    if max(speeds) / scale > 4.5:
+        raise ValueError(f"사람 속도로 {max(speeds) / scale:.1f} m/s 가 됩니다. 로봇 속도를 낮추세요.")
     seed0 = int(req["seed"]) if str(req.get("seed", "")).strip() else int(time.time()) % 100000
     style = (req.get("style") or "").strip()[:40] or None
     jobs, rels = [], []
@@ -589,7 +599,8 @@ def act_kimodo_batch(req):
         for v in speeds:
             for w in yaws:
                 tag = f"p{pi}_v{v:.2f}_y{w:+.2f}".replace("+", "p").replace("-", "m")
-                jobs.append({"name": tag, "prompt": prompt, "duration": duration, "speed": v, "yaw_rate": w,
+                jobs.append({"name": tag, "prompt": prompt, "duration": duration, "speed": v, "path_speed": round(v / scale, 4),
+                             "speed_scale": scale, "robot": robot, "yaw_rate": w,
                              "ramp": ramp, "num_samples": n, "seed": seed0 + len(jobs), "style": style})
                 rels += [f"kimodo/{batch}/{tag}_{i:02d}" for i in range(n)]
     work = RUNS / "kimodo" / batch
