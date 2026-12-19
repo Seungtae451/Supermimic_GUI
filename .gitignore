@@ -21,3 +21,5 @@ wheels/*.tmp
 !wheels/motion_correction-*.whl
 !wheels/extra/
 !wheels/extra/*.whl
+# per-machine F26 paths (see docs/F26.md)
+f26_settings.json

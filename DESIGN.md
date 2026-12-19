@@ -19,6 +19,11 @@ SuperMimic training → watch the policy in simulation. Same look and run model 
   `run_config.json`, `metrics.jsonl`, local snapshots instead of artifact upload). `sm_play.py` rebuilds the
   policy from that folder and serves Viser on a fixed port the page embeds in an iframe.
 
+- **F26 (2026-12-19)**: second `ROBOTS` entry with `kind: f26`, backed by `f26_backend.py`. It does not reimplement F26:
+  it runs the user's HR2 scripts (planner-v10/retarget.py, prepare_motions.convert, train_velocity.py,
+  export_velocity_onnx.py, play_velocity.py) with paths from `f26_settings.json`. Kimodo clips join the velocity
+  policy as reference clips (user's choice); the deliverable is one ONNX per run.
+
 ## Verified here (no GPU in the build container)
 - Converter on all 10 bundled G1 CSVs; `motion_preview.py` renders a correct G1 pose (OSMesa).
 - GUI selftest and a browser walk-through of all three tabs with a fake `uv`.
