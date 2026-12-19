@@ -30,14 +30,27 @@ def build_model(xml):
     return spec.compile()
 
 
+def find_ffmpeg():
+    """System ffmpeg, else the binary bundled with imageio-ffmpeg (the DGX Spark has no system ffmpeg)."""
+    import shutil
+    path = shutil.which("ffmpeg")
+    if path:
+        return path
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except (ImportError, RuntimeError):
+        return None
+
+
 def write_video(out, frames, fps):
-    """mediapy when installed (mjlab envs), else pipe raw frames to the system ffmpeg (e.g. the F26 runtime)."""
+    """mediapy when installed (mjlab envs), else pipe raw frames to ffmpeg (e.g. the F26 runtime)."""
+    import shutil
+    ffmpeg = find_ffmpeg()
     try:
         import mediapy
     except ImportError:
-        import shutil
         import subprocess
-        ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
             sys.exit("[ERROR] neither mediapy nor ffmpeg is available to write the preview video")
         h, w = frames[0].shape[:2]
@@ -50,6 +63,8 @@ def write_video(out, frames, fps):
         if proc.wait():
             sys.exit("[ERROR] ffmpeg failed")
         return
+    if ffmpeg and not shutil.which("ffmpeg"):
+        mediapy.set_ffmpeg(ffmpeg)
     mediapy.write_video(out, frames, fps=fps)
 
 
