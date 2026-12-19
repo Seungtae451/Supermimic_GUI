@@ -1,0 +1,226 @@
+"""F26 (Humanoid v10, 26 DoF) backend for the SuperMimic GUI.
+
+Pipeline (all heavy work runs in the user's existing F26 tooling, unmodified):
+
+    Kimodo SOMA BVH (tab 0)
+      -> HR2 planner-v10/retarget.py   SOMA v10 IK seed + UMR, 30 Hz qpos      (tab 1)
+      -> tools/f26_to50hz.py           HR2 prepare_motions.convert, 50 Hz + velocity_command labels
+      -> HR2 supermimic-v10/train_velocity.py   velocity (joystick) policy, Default Pose V2 recipe (tab 2)
+      -> HR2 supermimic-v10/export_velocity_onnx.py   one policy.onnx (obs 93 -> actions 26)
+      -> HR2 supermimic-v10/play_velocity.py          Viser playback (tab 3)
+
+"HR2" is the user's `Humanoid Retargeting 2` checkout. Its saved runs are evidence: this module only reads from it
+and writes every output under this repository (Data/robot_data/humanoid_v10_f26, runs/).
+Paths are defaults below, overridden by keys of the same name in `f26_settings.json` at the repository root.
+"""
+import csv
+import json
+import os
+import re
+from pathlib import Path
+
+ROBOT = "humanoid_v10_f26"
+ROOT = Path(__file__).resolve().parent.parent
+TOOLS = Path(__file__).resolve().parent / "tools"
+SETTINGS = ROOT / "f26_settings.json"
+HOME = Path.home()
+HR2 = HOME / "Documents/ChatGPT/Humanoid Retargeting 2"
+GUI_RUNS = HOME / "stkim_ws/supermimic_gui/runs"
+
+# Defaults reproduce runs/20261207-051500-velocity-style30-gait-defaultV2-scratch100k (the deployed 70k ONNX recipe).
+DEFAULTS = {
+    "hr2": str(HR2),
+    "sm_python": "/tmp/cocelo-supermimic-official/supermimic/.venv/bin/python",
+    "umr_checkout": "/tmp/v10-umr",
+    "smplx_model": str(HOME / "stkim_ws/stkim_ws/neural_motion_retargeting/.cache/official/human/assets/SMPLX_NEUTRAL.npz"),
+    # Kimodo's own python; on ARM64 install Kimodo yourself and point this at its venv (setup.sh is x86_64-only).
+    "kimodo_python": str(ROOT / "kimodo/.venv/bin/python"),
+    "base_motions": str(GUI_RUNS / "20261206-230000-velocity-bones547-88x3-style30/motions50"),
+    "style_cycles": str(GUI_RUNS / "20261206-215000-style-cycles/style_cycles_user_retimed.json"),
+    "gait_targets": str(GUI_RUNS / "20261206-215000-style-cycles/targets_user_retimed.json"),
+    "max_speed": 1.8,
+    "default_pose": "v2",
+    "style_ignore_joints": "left_wrist_joint,right_wrist_joint",
+    "envs": 1024,
+    "iterations": 100000,
+}
+
+JOINTS = [
+    "left_hip_pitch_joint", "left_hip_roll_joint", "left_hip_yaw_joint", "left_knee_joint", "left_ankle_pitch_joint",
+    "left_ankle_roll_joint", "right_hip_pitch_joint", "right_hip_roll_joint", "right_hip_yaw_joint", "right_knee_joint",
+    "right_ankle_pitch_joint", "right_ankle_roll_joint", "torso_yaw_joint", "torso_roll_joint", "torso_pitch_joint",
+    "head_joint", "left_shoulder_pitch_joint", "left_shoulder_roll_joint", "left_shoulder_yaw_joint",
+    "left_elbow_joint", "left_wrist_joint", "right_shoulder_pitch_joint", "right_shoulder_roll_joint",
+    "right_shoulder_yaw_joint", "right_elbow_joint", "right_wrist_joint",
+]
+PLOT = ["left_hip_pitch_joint", "left_knee_joint", "torso_yaw_joint", "left_shoulder_pitch_joint", "left_elbow_joint",
+        "right_shoulder_pitch_joint", "right_elbow_joint"]
+CLIP_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,160}$")
+NO_PYTHONPATH = ["PYTHONPATH"]  # a ROS PYTHONPATH breaks the pinned runtimes
+
+
+def settings():
+    values = dict(DEFAULTS)
+    if SETTINGS.is_file():
+        user = json.loads(SETTINGS.read_text(encoding="utf-8"))
+        unknown = set(user) - set(DEFAULTS)
+        if unknown:
+            raise ValueError(f"f26_settings.json: unknown keys {sorted(unknown)}")
+        values.update(user)
+    return values
+
+
+def paths(cfg=None):
+    cfg = cfg or settings()
+    hr2 = Path(cfg["hr2"]).expanduser()
+    p = {k: Path(str(cfg[k])).expanduser() for k in ("sm_python", "umr_checkout", "smplx_model", "kimodo_python",
+                                                    "base_motions", "style_cycles", "gait_targets")}
+    p.update(hr2=hr2, sm_dir=hr2 / "supermimic-v10", robot_xml=hr2 / "soma-v10/umr-v10/v10.xml",
+             runtime=hr2 / "soma-v10/umr-v10/runtime.sh", retarget=hr2 / "planner-v10/retarget.py")
+    return p
+
+
+def status():
+    """What the F26 steps need, as {name: bool}. The /tmp runtimes disappear after a reboot."""
+    try:
+        p = paths()
+    except (ValueError, OSError):
+        return {"f26_settings": False}
+    return {"f26_hr2": p["hr2"].is_dir(), "f26_robot": p["robot_xml"].is_file(),
+            "f26_retarget": p["retarget"].is_file() and p["runtime"].is_file(),
+            "f26_umr": p["umr_checkout"].is_dir(), "f26_smplx": p["smplx_model"].is_file(),
+            "f26_sm_python": p["sm_python"].is_file(),
+            "f26_train": (p["sm_dir"] / "train_velocity.py").is_file()
+            and (p["sm_dir"] / "export_velocity_onnx.py").is_file(),
+            "f26_base_motions": p["base_motions"].is_dir(), "f26_kimodo": p["kimodo_python"].is_file()}
+
+
+def clip_id(rel):
+    """Data/human_soma_data/<rel>.bvh -> a flat clip id that is safe as a file name ("kimodo/wave_00" -> "kimodo__wave_00")."""
+    cid = rel.replace("/", "__")
+    if not CLIP_OK.match(cid):
+        raise ValueError(f"Unsupported motion name for F26: {rel}")
+    return cid
+
+
+def write_manifest(path, rels):
+    """The CSV planner-v10/retarget.py reads (--manifest): clip id and the BVH path relative to --source."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["후보 ID", "SOMA Uniform 원본 경로"])
+        for rel in rels:
+            w.writerow([clip_id(rel), f"{rel}.bvh"])
+
+
+def retarget_steps(rels, human_dir, run_dir, csv_dir, npz_dir, jobs=3, device="cuda"):
+    """Kimodo/SOMA BVH -> F26 50 Hz clips. Each call uses a new run_dir: retarget.py refuses changed inputs."""
+    p = paths()
+    if device not in ("cuda", "cpu") or not 1 <= jobs <= 16:
+        raise ValueError("device must be cuda or cpu, jobs 1-16.")
+    missing = [k for k in ("hr2", "retarget", "runtime", "umr_checkout", "smplx_model", "sm_python", "robot_xml")
+               if not p[k].exists()]
+    if missing:
+        raise ValueError("F26 리타게팅에 필요한 경로가 없습니다: " + ", ".join(f"{k}={p[k]}" for k in missing)
+                         + " (f26_settings.json 확인)")
+    ids = [clip_id(r) for r in rels]
+    manifest = run_dir / "manifest.csv"
+    clip_args = [a for cid in ids for a in ("--clip", cid)]
+    pairs = json.dumps(dict(zip(ids, rels)))
+    return [
+        {"before": lambda: write_manifest(manifest, rels),
+         "cmd": ["bash", str(p["runtime"]), str(p["retarget"]), "--manifest", str(manifest), "--source", str(human_dir),
+                 "--run", str(run_dir), "--model", str(p["smplx_model"]), "--umr", str(p["umr_checkout"]),
+                 "--device", device, "--jobs", str(jobs), *clip_args],
+         "cwd": str(p["hr2"]), "unset": NO_PYTHONPATH},
+        {"cmd": [str(p["sm_python"]), "-u", str(TOOLS / "f26_to50hz.py"), "--hr2", str(p["hr2"]),
+                 "--umr", str(run_dir / "umr"), "--seeds", str(run_dir / "seeds"), "--out-dir", str(npz_dir),
+                 "--csv-dir", str(csv_dir), "--clips-json", pairs],
+         "unset": NO_PYTHONPATH},
+    ]
+
+
+def link_motions(dest, own, include_base):
+    """runs/<name>/motions50: symlinks to the chosen F26 clips (+ the base reference set). Names must be unique."""
+    p = paths()
+    dest.mkdir(parents=True, exist_ok=True)
+    seen = {}
+    sources = []
+    if include_base:
+        base = sorted(x for x in p["base_motions"].glob("*.npz") if not x.name.endswith(".partial.npz"))
+        if not base:
+            raise ValueError(f"기본 레퍼런스 모션이 없습니다: {p['base_motions']}")
+        sources += [(x.name, x) for x in base]
+    sources += [(f"{clip_id(rel)}.npz", path) for rel, path in own]
+    for name, src in sources:
+        if name in seen:
+            raise ValueError(f"같은 이름의 모션이 두 번 있습니다: {name}")
+        seen[name] = src
+        link = dest / name
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        os.symlink(Path(src).resolve(), link)
+    return len(sources)
+
+
+def train_steps(run_dir, own, req):
+    """train_velocity.py into run_dir, then export_velocity_onnx.py -> run_dir/policy.onnx."""
+    cfg = settings()
+    p = paths(cfg)
+    if not p["sm_python"].is_file() or not (p["sm_dir"] / "train_velocity.py").is_file():
+        raise ValueError(f"SuperMimic F26 런타임이 없습니다: {p['sm_python']}, {p['sm_dir']}")
+    envs = int(req.get("num_envs") or cfg["envs"])
+    iters = int(req.get("max_iterations") or cfg["iterations"])
+    max_speed = float(req.get("max_speed") or cfg["max_speed"])
+    pose = req.get("default_pose") or cfg["default_pose"]
+    if envs < 2 or iters < 1 or not 0.15 <= max_speed <= 6 or pose not in ("zero", "v2"):
+        raise ValueError("환경 수 2 이상, iteration 1 이상, 최대 속도 0.15–6 m/s, 기본 자세 zero/v2.")
+    include_base = bool(req.get("include_base", True))
+    motions = run_dir / "motions50"
+    cmd = [str(p["sm_python"]), "-u", str(p["sm_dir"] / "train_velocity.py"), "--robot", str(p["robot_xml"]),
+           "--motions", str(motions), "--training-dir", str(run_dir), "--envs", str(envs), "--iterations", str(iters),
+           "--max-speed", str(max_speed), "--default-pose", pose]
+    if req.get("style", True):
+        for key, flag in (("style_cycles", "--style-cycles"), ("gait_targets", "--gait-targets")):
+            if not p[key].is_file():
+                raise ValueError(f"{key} 파일이 없습니다: {p[key]} (스타일 보상을 끄거나 f26_settings.json 수정)")
+            cmd += [flag, str(p[key])]
+        cmd += ["--gait-height-weight", "0.5", "--gait-spacing-weight", "0.5", "--gait-stand-weight", "0.25"]
+        if cfg["style_ignore_joints"]:
+            cmd += ["--style-ignore-joints", cfg["style_ignore_joints"]]
+    warm = (req.get("warm_start") or "").strip()
+    if warm:
+        if not Path(warm).expanduser().exists():
+            raise ValueError(f"warm start 체크포인트가 없습니다: {warm}")
+        cmd += ["--warm-start", str(Path(warm).expanduser())]
+    cmd += req.get("extra_args") or []
+    return [{"before": lambda: link_motions(motions, own, include_base), "cmd": cmd, "cwd": str(p["sm_dir"]),
+             "unset": NO_PYTHONPATH},
+            onnx_step(run_dir)]
+
+
+def onnx_step(run_dir, checkpoint=None):
+    """Export (CPU, checked against PyTorch to 1e-4) to runs/<name>/policy[_<iteration>].onnx + .json report."""
+    p = paths()
+    ckpt = Path(checkpoint) if checkpoint else run_dir / "checkpoint.pt"
+    out = run_dir / ("policy.onnx" if ckpt.name == "checkpoint.pt" else f"policy_{ckpt.stem.split('-')[-1]}.onnx")
+    return {"cmd": [str(p["sm_python"]), "-u", str(p["sm_dir"] / "export_velocity_onnx.py"), str(ckpt), str(out),
+                    "--robot", str(p["robot_xml"])],
+            "cwd": str(p["sm_dir"]), "env": {"CUDA_VISIBLE_DEVICES": ""}, "unset": NO_PYTHONPATH}
+
+
+def checkpoints(run_dir):
+    """checkpoint.pt first, then any checkpoint-*.pt snapshots, newest iteration first."""
+    snaps = sorted(run_dir.glob("checkpoint-*.pt"), key=lambda x: int(re.sub(r"\D", "", x.stem) or 0), reverse=True)
+    return (["checkpoint.pt"] if (run_dir / "checkpoint.pt").is_file() else []) + [x.name for x in snaps]
+
+
+def onnx_files(run_dir):
+    return sorted(x.name for x in run_dir.glob("policy*.onnx") if not x.name.endswith(".tmp.onnx"))
+
+
+def play_step(run_dir, checkpoint, port):
+    p = paths()
+    return {"cmd": [str(p["sm_python"]), "-u", str(p["sm_dir"] / "play_velocity.py"), "--robot", str(p["robot_xml"]),
+                    "--checkpoint", str(run_dir / checkpoint), "--port", str(port)],
+            "cwd": str(p["sm_dir"]), "unset": NO_PYTHONPATH}

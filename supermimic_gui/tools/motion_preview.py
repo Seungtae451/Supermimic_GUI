@@ -30,6 +30,29 @@ def build_model(xml):
     return spec.compile()
 
 
+def write_video(out, frames, fps):
+    """mediapy when installed (mjlab envs), else pipe raw frames to the system ffmpeg (e.g. the F26 runtime)."""
+    try:
+        import mediapy
+    except ImportError:
+        import shutil
+        import subprocess
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            sys.exit("[ERROR] neither mediapy nor ffmpeg is available to write the preview video")
+        h, w = frames[0].shape[:2]
+        proc = subprocess.Popen([ffmpeg, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                                 "-s", f"{w}x{h}", "-r", str(fps), "-i", "-", "-pix_fmt", "yuv420p",
+                                 "-c:v", "libx264", str(out)], stdin=subprocess.PIPE)
+        for f in frames:
+            proc.stdin.write(f.tobytes())
+        proc.stdin.close()
+        if proc.wait():
+            sys.exit("[ERROR] ffmpeg failed")
+        return
+    mediapy.write_video(out, frames, fps=fps)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--xml", required=True, help="robot MJCF with a free root joint")
@@ -40,7 +63,6 @@ def main():
     p.add_argument("--fps", type=float, default=0, help="video fps (default: the motion's fps)")
     a = p.parse_args()
 
-    import mediapy
     import mujoco
     import numpy as np
 
@@ -57,7 +79,7 @@ def main():
         if jid < 0:
             sys.exit(f"[ERROR] joint {name} of the motion is not in {a.xml}")
         adrs.append(model.jnt_qposadr[jid])
-    fps = a.fps or float(d["fps"][0])
+    fps = a.fps or float(np.ravel(d["fps"])[0])  # G1 npz stores fps as (1,), F26 as a 0-d array
     renderer = mujoco.Renderer(model, a.height, a.width)
     cam = mujoco.MjvCamera()
     cam.type = mujoco.mjtCamera.mjCAMERA_FREE
@@ -75,7 +97,7 @@ def main():
         if i % 50 == 0:
             print(f"[{i}/{n}] rendering", flush=True)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    mediapy.write_video(a.out, frames, fps=fps)
+    write_video(a.out, frames, fps)
     print(f"[DONE] {n} frames -> {a.out}")
 
 

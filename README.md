@@ -98,6 +98,11 @@ bash scripts/run_gui.sh      # 브라우저에서 http://127.0.0.1:7870/ 이 열
 - **로봇**: Unitree G1 (29 DoF). 로봇 설정이 분리돼 있어 다른 로봇을 추가할 수 있습니다 (아래).
 - **네트워크**: 설치할 때와 Kimodo 모델을 처음 받을 때만 필요합니다. GUI는 `127.0.0.1`에서만 열립니다.
 
+## 커스텀 F26 (Humanoid v10)
+
+로봇 선택에서 **F26**을 고르면 Kimodo 동작 → F26 리타게팅(SOMA IK + UMR) → 속도(조이스틱) 정책 학습 → **ONNX 하나**까지
+기존 HR2 F26 도구로 이어서 실행합니다. 설정과 주의점: [docs/F26.md](docs/F26.md)
+
 ## 로봇 추가 (예: RB-Y1)
 
 로봇 하나 = 아래 4가지. `supermimic_gui/supermimic_gui.py`의 `ROBOTS`에 항목을 추가하면 GUI에 나타납니다.
