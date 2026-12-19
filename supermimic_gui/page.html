@@ -245,6 +245,9 @@ body.f26 .g1only,body:not(.f26) .f26only{display:none!important}
    <label class="field f26only"><span>기본 자세</span><select id="tpose"><option value="v2">Humanoid Light Default Pose V2</option><option value="zero">zero (영자세)</option></select></label>
    <label class="chk f26only" title="BONES 547 + 88클립 x3 + 스타일 30 세트 (f26_settings.json의 base_motions)"><input type="checkbox" id="tbase" checked> 기본 레퍼런스 세트 포함</label>
    <label class="chk f26only" title="style_cycles / gait_targets JSON, 손목 제외"><input type="checkbox" id="tstyle" checked> 스타일·발 높이·보폭 보상 (Default Pose V2 레시피)</label>
+   <label class="field f26only" title="기존: BONES·HOLD 기반 스타일 사이클 / Kimodo: f26_style_refs.py로 만든 Kimodo 스타일 세트(+ Kimodo 클립)"><span>스타일 소스</span><select id="tstylesrc"><option value="old">기존 (bones547-88x3-style30)</option><option value="kimodo">Kimodo 스타일 세트</option></select></label>
+   <label class="chk f26only" title="전진 속도 + yaw rate(회전) 명령으로 학습 (tools/f26_train/train_velocity_turn.py)"><input type="checkbox" id="tturn"> 회전(yaw rate) 명령 학습</label>
+   <label class="field f26only"><span>최대 yaw rate (rad/s)</span><input id="tyaw" type="number" min="0.1" max="3" step="0.1" value="0.8"></label>
    <label class="field f26only"><span>Warm start</span><input id="twarm" placeholder="checkpoint.pt 경로 (선택)" spellcheck="false"></label>
    <label class="field"><span>추가 인자</span><input id="textra" placeholder="예: --runner.replay-ratio 16" spellcheck="false"></label>
    <div class="note" id="tsel">선택한 모션 0개 (선택이 없으면 전체 사용)</div>
@@ -434,6 +437,7 @@ function renderMotions(){const L=$('mlist');L.replaceChildren();
 function selInfo(){const sel=S.motions.filter(m=>S.msel.has(m.rel)),use=sel.length?sel:S.motions;
   $('tsel').textContent=`학습 데이터: ${use.length}개 모션 · ${fmtDur(use.reduce((a,m)=>a+(m.duration||0),0))}`+(sel.length?' (선택)':' (전체)')+(isF26()&&$('tbase').checked?' + 기본 레퍼런스 세트':'')}
 $('tbase').onchange=selInfo;
+$('tstylesrc').onchange=()=>{if($('tstylesrc').value==='kimodo'&&+$('tspeed').value>1.6)$('tspeed').value=1.5};
 $('mall').onclick=()=>{S.motions.forEach(m=>S.msel.add(m.rel));renderMotions()};
 $('mnone').onclick=()=>{S.msel.clear();renderMotions()};$('mreload').onclick=loadMotions;
 async function loadRuns(quiet){try{S.runs=(await api('/api/runs')).runs;renderRuns()}catch(e){if(!quiet)toast(e.message,'err')}}
@@ -480,7 +484,7 @@ function drawMetrics(){const c=$('tplot'),m=S.metrics,key=$('tkey').value;$('tch
 addEventListener('resize',()=>{if(S.tab==='train')drawMetrics()});
 $('tstart').onclick=async()=>{const body={robot:S.robot,name:$('tname').value.trim(),task:$('ttask').value,num_envs:+$('tenvs').value,
   max_iterations:+$('titers').value,save_interval:+$('tsave').value,keep:+$('tkeep').value,extra:$('textra').value,rels:[...S.msel],
-  max_speed:+$('tspeed').value,default_pose:$('tpose').value,include_base:$('tbase').checked,style:$('tstyle').checked,warm_start:$('twarm').value.trim()};
+  max_speed:+$('tspeed').value,default_pose:$('tpose').value,include_base:$('tbase').checked,style:$('tstyle').checked,style_source:$('tstylesrc').value,turning:$('tturn').checked,max_yaw_rate:+$('tyaw').value,warm_start:$('twarm').value.trim()};
   try{const r=await api('/api/train',body);S.trun=r.meta.run;S.metrics=null;$('tlog').textContent='';S.jobs.train.since=0;toast(`학습 시작: ${r.meta.run} (${r.meta.motions}개 모션)`,'good');setTimeout(loadRuns,800)}catch(e){toast(e.message,'err')}};
 
 // ---------------- 3. simulation

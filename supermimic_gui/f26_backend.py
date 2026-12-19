@@ -50,6 +50,11 @@ DEFAULTS = {
     "style_cycles": str(GUI_RUNS / "20261206-215000-style-cycles/style_cycles_user_retimed.json"),
     "gait_targets": str(GUI_RUNS / "20261206-215000-style-cycles/targets_user_retimed.json"),
     "max_speed": 1.8,
+    # Kimodo style set (tools/f26_style_refs.py + f26_motion_set.py output dir); "" = newest runs/f26_style/<stamp>.
+    "kimodo_style_dir": "",
+    "max_yaw_rate": 0.8,
+    "turn_fraction": 0.5,
+    "strong_turn_reward": True,
     "default_pose": "v2",
     "style_ignore_joints": "left_wrist_joint,right_wrist_joint",
     "envs": 1024,
@@ -241,19 +246,33 @@ def retarget_steps(rels, human_dir, run_dir, csv_dir, npz_dir, jobs=3, device="c
     ]
 
 
-def link_motions(dest, own, include_base):
+def kimodo_style_dir(cfg=None):
+    """The Kimodo style set: style_cycles.json, targets.json and motion_set/motions50 (f26_style_refs + f26_motion_set)."""
+    cfg = cfg or settings()
+    if cfg["kimodo_style_dir"]:
+        return Path(cfg["kimodo_style_dir"]).expanduser()
+    sets = sorted(d for d in (ROOT / "runs/f26_style").glob("*/") if (d / "motion_set/motions50").is_dir())
+    if not sets:
+        raise ValueError("Kimodo 스타일 세트가 없습니다 (tools/f26_style_refs.py, f26_motion_set.py 실행 필요).")
+    return sets[-1]
+
+
+def link_motions(dest, own, include_base, base_dir=None):
     """runs/<name>/motions50: symlinks to the chosen F26 clips (+ the base reference set). Names must be unique."""
     p = paths()
+    base_dir = Path(base_dir or p["base_motions"])
     dest.mkdir(parents=True, exist_ok=True)
     seen = {}
     sources = []
     if include_base:
-        base = sorted(x for x in p["base_motions"].glob("*.npz") if not x.name.endswith(".partial.npz"))
+        base = sorted(x for x in base_dir.glob("*.npz") if not x.name.endswith(".partial.npz"))
         if not base:
-            raise ValueError(f"기본 레퍼런스 모션이 없습니다: {p['base_motions']}")
+            raise ValueError(f"기본 레퍼런스 모션이 없습니다: {base_dir}")
         sources += [(x.name, x) for x in base]
     sources += [(f"{clip_id(rel)}.npz", path) for rel, path in own]
     for name, src in sources:
+        if name in seen and Path(seen[name]).resolve() == Path(src).resolve():
+            continue  # a picked Kimodo clip the Kimodo motion set already holds
         if name in seen:
             raise ValueError(f"같은 이름의 모션이 두 번 있습니다: {name}")
         seen[name] = src
@@ -265,7 +284,8 @@ def link_motions(dest, own, include_base):
 
 
 def train_steps(run_dir, own, req):
-    """train_velocity.py into run_dir, then export_velocity_onnx.py -> run_dir/policy.onnx."""
+    """train_velocity.py (or tools/f26_train/train_velocity_turn.py with turning) into run_dir, then
+    export_velocity_onnx.py -> run_dir/policy.onnx. style_source "kimodo" swaps in the Kimodo style set."""
     cfg = settings()
     p = paths(cfg)
     if not p["sm_python"].is_file() or not (p["sm_dir"] / "train_velocity.py").is_file():
@@ -277,15 +297,32 @@ def train_steps(run_dir, own, req):
     if envs < 2 or iters < 1 or not 0.15 <= max_speed <= 6 or pose not in ("zero", "v2"):
         raise ValueError("환경 수 2 이상, iteration 1 이상, 최대 속도 0.15–6 m/s, 기본 자세 zero/v2.")
     include_base = bool(req.get("include_base", True))
+    kimodo = req.get("style_source") == "kimodo"
+    turning = bool(req.get("turning"))
+    base_dir, style_files = p["base_motions"], {"style_cycles": p["style_cycles"], "gait_targets": p["gait_targets"]}
+    if kimodo:
+        d = kimodo_style_dir(cfg)
+        base_dir, style_files = d / "motion_set/motions50", {"style_cycles": d / "style_cycles.json",
+                                                              "gait_targets": d / "targets.json"}
+        top = max(b["bin"] for b in json.loads(style_files["style_cycles"].read_text())["bins"])
+        if max_speed > top + 1e-6:
+            raise ValueError(f"Kimodo 스타일 세트의 최고 구간은 {top} m/s 입니다. 최대 속도를 {top} 이하로 하세요.")
     motions = run_dir / "motions50"
-    cmd = [str(p["sm_python"]), "-u", str(p["sm_dir"] / "train_velocity.py"), "--robot", str(p["robot_xml"]),
+    script = TOOLS / "f26_train/train_velocity_turn.py" if turning else p["sm_dir"] / "train_velocity.py"
+    cmd = [str(p["sm_python"]), "-u", str(script), "--robot", str(p["robot_xml"]),
            "--motions", str(motions), "--training-dir", str(run_dir), "--envs", str(envs), "--iterations", str(iters),
            "--max-speed", str(max_speed), "--default-pose", pose]
+    if turning:
+        yaw = float(req.get("max_yaw_rate") or cfg["max_yaw_rate"])
+        if not 0 < yaw <= 3:
+            raise ValueError("최대 yaw rate는 0–3 rad/s.")
+        cmd += ["--max-yaw-rate", str(yaw), "--turn-fraction", str(cfg["turn_fraction"])]
+        cmd += ["--strong-turn-reward"] if cfg["strong_turn_reward"] else []
     if req.get("style", True):
         for key, flag in (("style_cycles", "--style-cycles"), ("gait_targets", "--gait-targets")):
-            if not p[key].is_file():
-                raise ValueError(f"{key} 파일이 없습니다: {p[key]} (스타일 보상을 끄거나 f26_settings.json 수정)")
-            cmd += [flag, str(p[key])]
+            if not Path(style_files[key]).is_file():
+                raise ValueError(f"{key} 파일이 없습니다: {style_files[key]} (스타일 보상을 끄거나 f26_settings.json 수정)")
+            cmd += [flag, str(style_files[key])]
         cmd += ["--gait-height-weight", "0.5", "--gait-spacing-weight", "0.5", "--gait-stand-weight", "0.25"]
         if cfg["style_ignore_joints"]:
             cmd += ["--style-ignore-joints", cfg["style_ignore_joints"]]
@@ -295,7 +332,7 @@ def train_steps(run_dir, own, req):
             raise ValueError(f"warm start 체크포인트가 없습니다: {warm}")
         cmd += ["--warm-start", str(Path(warm).expanduser())]
     cmd += req.get("extra_args") or []
-    return [{"before": lambda: link_motions(motions, own, include_base), "cmd": cmd, "cwd": str(p["sm_dir"]),
+    return [{"before": lambda: link_motions(motions, own, include_base, base_dir), "cmd": cmd, "cwd": str(p["sm_dir"]),
              "unset": NO_PYTHONPATH},
             onnx_step(run_dir)]
 

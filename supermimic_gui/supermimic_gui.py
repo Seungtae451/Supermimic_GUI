@@ -1165,6 +1165,17 @@ def selftest():
     (tmp / "f26" / "retarget_methods.json").write_text(json.dumps({"kimodo/a": {"qa_ok": False}, "kimodo/b": {"qa_ok": True},
                                                                    "kimodo/c": {"method": "umr"}}))
     assert F26.qa_excluded(tmp / "f26" / "npz") == {"kimodo/a"}
+    (tmp / "set").mkdir(); (tmp / "set" / "kimodo__a.npz").write_bytes(b"")
+    F26.link_motions(tmp / "lk", [("kimodo/a", tmp / "set" / "kimodo__a.npz")], True, tmp / "set")
+    assert [x.name for x in (tmp / "lk").iterdir()] == ["kimodo__a.npz"], "picked clip already in the set is linked once"
+    if F26.paths()["sm_python"].is_file():  # this PC: the turning + Kimodo-style command line
+        try:
+            cmd = F26.train_steps(tmp / "run", [], {"style_source": "kimodo", "turning": True, "max_speed": 1.5,
+                                                    "max_yaw_rate": .6})[0]["cmd"]
+            assert cmd[2].endswith("train_velocity_turn.py") and "--max-yaw-rate" in cmd and "0.6" in cmd
+            assert any(x.endswith("style_cycles.json") for x in cmd)
+        except ValueError as e:  # no Kimodo style set built yet
+            print("Kimodo style set check skipped:", e)
     try:
         import numpy as np
         p = tmp / "x.npz"
