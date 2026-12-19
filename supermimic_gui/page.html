@@ -145,6 +145,7 @@ body.f26 .g1only,body:not(.f26) .f26only{display:none!important}
    <div class="row2"><label class="field" style="grid-template-columns:60px 1fr"><span>길이(초)</span><input id="gbdur" type="number" min="1" max="30" step="0.5" value="6"></label>
     <label class="field" style="grid-template-columns:50px 1fr"><span>샘플</span><input id="gbn" type="number" min="1" max="8" value="2"></label></div>
    <label class="field" style="grid-template-columns:120px 1fr"><span>가속 구간 (초)</span><input id="gbramp" type="number" min="0" max="5" step="0.25" value="1" title="처음 이 시간 동안 0에서 목표 속도까지 부드럽게 올립니다"></label>
+   <label class="chk" title="가속 구간 + 0.5초를 앞에 더 생성한 뒤 잘라내서, 저장되는 클립은 처음부터 목표 속도입니다"><input type="checkbox" id="gbtrim" checked> 시작 구간 잘라내기 (가속 + 0.5초)</label>
    <div class="note" id="gbcount"></div>
   </div>
   <div class="box">
@@ -519,17 +520,17 @@ function renderGen(){const L=$('glist');L.replaceChildren();const gen=S.bvh.filt
     el('i',{className:'dot '+(b.npz?'g':b.csv?'y':'')}),el('span',{className:'n',textContent:b.rel.slice(7)}),el('span',{className:'t',textContent:b.duration!=null?fmtDur(b.duration):''})]);
     it.onclick=()=>{S.gcur=b.rel;renderGen();showGen(b)};L.append(it)}}
 const f2=(v,d=2)=>v==null?'–':(+v).toFixed(d);
-function clipQA(b){return b.qa_ok===false?'제외':b.qa_ok===true?'통과':b.npz?'–':''}
+function clipQA(b){return b.qa_ok===false?'제외':b.qa_ok===true?((b.qa_warnings||[]).length?'경고':'통과'):b.npz?'–':''}
 function showGen(b){$('gtitle').textContent=b.rel.slice(7);BV.load(b.rel);
   const kv=[['프롬프트',b.prompt||'–'],['길이',b.duration!=null?`${fmtDur(b.duration)} · ${b.frames} frames · ${b.fps} fps`:'–']];
   if(b.target_speed!=null)kv.push(['목표',`${f2(b.target_speed)} m/s · yaw ${f2(b.target_yaw_rate)} rad/s`+(b.style?` · ${b.style}`:'')]);
   if(b.meas)kv.push(['리타게팅 결과',`${f2(b.meas.vx)} m/s · yaw ${f2(b.meas.yaw)} rad/s`]);
-  kv.push(['리타게팅',b.npz?(b.qa_ok===false?'QA 제외: '+(b.qa_reasons||[]).join(', '):'완료 (학습 데이터 준비됨)'):b.csv?'CSV만 있음':'아직 안 함'],['파일','Data/human_soma_data/'+b.rel+'.bvh']);
+  kv.push(['리타게팅',b.npz?(b.qa_ok===false?'QA 제외: '+(b.qa_reasons||[]).join(', '):'완료 (학습 데이터 준비됨)'+((b.qa_warnings||[]).length?' · 경고: '+b.qa_warnings.join(', '):'')):b.csv?'CSV만 있음':'아직 안 함'],['파일','Data/human_soma_data/'+b.rel+'.bvh']);
   const parts=[el('div',{className:'kv'},kv.flatMap(([k,v])=>[el('span',{textContent:k}),el('b',{textContent:v})]))];
   const dir=b.rel.slice(0,b.rel.lastIndexOf('/')),same=S.bvh.filter(x=>x.rel.slice(0,x.rel.lastIndexOf('/'))===dir&&x.target_speed!=null);
   if(same.length>1){const rows=same.map(x=>{const dv=x.meas?x.meas.vx-x.target_speed:null;
       const tr=el('tr',{className:x.rel===b.rel?'on':''},[x.rel.slice(dir.length+1),f2(x.target_speed),f2(x.meas&&x.meas.vx),f2(dv),f2(x.target_yaw_rate),f2(x.meas&&x.meas.yaw),clipQA(x)]
-        .map((t,i)=>el('td',{textContent:t,className:(i===3&&dv!=null&&Math.abs(dv)>0.15)||(i===6&&t==='제외')?'bad':''})));
+        .map((t,i)=>el('td',{textContent:t,className:(i===3&&dv!=null&&Math.abs(dv)>0.15)||(i===6&&(t==='제외'||t==='경고'))?'bad':'',title:i===6?[...(x.qa_reasons||[]),...(x.qa_warnings||[])].join('; '):''})));
       tr.onclick=()=>{S.gcur=x.rel;renderGen();showGen(x)};return tr});
     const ok=same.filter(x=>x.qa_ok!==false&&x.npz).length;
     parts.push(el('div',{className:'ttl',style:'margin-top:10px'},[el('b',{textContent:`배치 ${dir.slice(7)||'kimodo'}: ${same.length}개, 학습 가능 ${ok}개`})]),
@@ -623,11 +624,13 @@ function gbCount(){const n=t=>t.trim().split(/[\s,]+/).filter(Boolean).length;co
   $('gbcount').textContent=`총 ${tot}개 클립 (프롬프트 ${p} × 속도 ${Math.max(1,n($('gbspeeds').value))} × yaw ${Math.max(1,n($('gbyaws').value))} × 샘플 ${+$('gbn').value||1})`}
 ['gbprompts','gbspeeds','gbyaws','gbn'].forEach(id=>$(id).addEventListener('input',gbCount));
 $('gmode1').onclick=()=>setGMode('single');$('gmode2').onclick=()=>setGMode('batch');
-$('gbstyle').onchange=()=>{const st=$('gbstyle').value;if(st==='run'){$('gbprompts').value='A person runs forward.';$('gbspeeds').value='1.2 1.4 1.6 1.8 2.0'}
-  else if(st==='walk'){$('gbprompts').value='A person walks forward naturally.';$('gbspeeds').value='0.2 0.4 0.6 0.8 1.0 1.2 1.4'}gbCount()};
+$('gbstyle').onchange=()=>{const st=$('gbstyle').value;
+  // runs: short clips (Kimodo runs decay into a shuffle after ~3 s) and no foot-skate postprocess (it halves the flight phase)
+  if(st==='run'){$('gbprompts').value='A person jogs forward at a steady pace, both feet leaving the ground each stride.';$('gbspeeds').value='1.3 1.4 1.5';$('gbdur').value=4;$('gnopost').checked=true}
+  else if(st==='walk'){$('gbprompts').value='A person walks forward naturally.';$('gbspeeds').value='0.2 0.4 0.6 0.8 1.0 1.2 1.4';$('gbdur').value=6;$('gnopost').checked=false}gbCount()};
 setGMode(S.gmode);
 async function startBatch(){const body={robot:S.robot,name:$('gbname').value.trim(),prompts:$('gbprompts').value,speeds:$('gbspeeds').value,yaw_rates:$('gbyaws').value,
-  duration:+$('gbdur').value,num_samples:+$('gbn').value,ramp:+$('gbramp').value,style:$('gbstyle').value,seed:$('gseed').value,steps:+$('gsteps').value,
+  duration:+$('gbdur').value,num_samples:+$('gbn').value,ramp:+$('gbramp').value,trim_start:$('gbtrim').checked,style:$('gbstyle').value,seed:$('gseed').value,steps:+$('gsteps').value,
   model:$('gmodel').value,text_encoder_cpu:$('gcpu').checked,no_postprocess:$('gnopost').checked,auto_retarget:$('gauto').checked};
   if(!S.env.hf_token&&!confirmNoToken())return;
   try{const r=await api('/api/kimodo_batch',body);$('glog').textContent='';S.jobs.kimodo.since=0;

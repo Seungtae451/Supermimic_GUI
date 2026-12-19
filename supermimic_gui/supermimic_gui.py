@@ -236,6 +236,7 @@ def list_bvh(robot):
             if rel in qa:
                 item["qa_ok"] = qa[rel].get("qa_ok")
                 item["qa_reasons"] = qa[rel].get("qa_reasons")
+                item["qa_warnings"] = qa[rel].get("qa_warnings")
         out.append(item)
     return out
 
@@ -572,6 +573,8 @@ def act_kimodo_batch(req):
     yaws = num_list(req.get("yaw_rates", "0"), -3.0, 3.0, "yaw rate") or [0.0]
     duration = float(req.get("duration", 6))
     ramp = float(req.get("ramp", 1.0))
+    # cut the ramp plus 0.5 s from the saved clip (the rhythm wobbles right after the ramp); duration = kept length
+    trim = round(ramp + 0.5, 3) if req.get("trim_start", True) else 0.0
     n = int(req.get("num_samples", 1))
     steps = int(req.get("steps", 100))
     model = req.get("model") or "kimodo-soma-rp"
@@ -601,7 +604,7 @@ def act_kimodo_batch(req):
                 tag = f"p{pi}_v{v:.2f}_y{w:+.2f}".replace("+", "p").replace("-", "m")
                 jobs.append({"name": tag, "prompt": prompt, "duration": duration, "speed": v, "path_speed": round(v / scale, 4),
                              "speed_scale": scale, "robot": robot, "yaw_rate": w,
-                             "ramp": ramp, "num_samples": n, "seed": seed0 + len(jobs), "style": style})
+                             "ramp": ramp, "trim_start": trim, "num_samples": n, "seed": seed0 + len(jobs), "style": style})
                 rels += [f"kimodo/{batch}/{tag}_{i:02d}" for i in range(n)]
     work = RUNS / "kimodo" / batch
     spec = {"model": model, "steps": steps, "postprocess": not req.get("no_postprocess"), "batch": batch,

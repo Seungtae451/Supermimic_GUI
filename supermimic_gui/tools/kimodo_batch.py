@@ -6,7 +6,8 @@ generated with a dense root path constraint (Kimodo "root2d": smoothed root [x, 
 frame) built from a target forward speed (m/s) and yaw rate (rad/s, + = turn left). This is how one walking/running
 style prompt is turned into clips that cover a speed range, instead of hoping that words like "slowly" land on a
 speed. `speed` is the robot speed; the path uses `path_speed` = speed / soma_scale (the GUI fills it in), because
-SOMA retargeting shrinks the human root motion by soma_scale (0.703 for F26).
+SOMA retargeting shrinks the human root motion by soma_scale (0.703 for F26). With `trim_start` (s), that much is
+generated in front of `duration` and cut from the saved BVH, so the clip has no stand-to-speed ramp.
 
     kimodo/.venv/bin/python supermimic_gui/tools/kimodo_batch.py --spec runs/kimodo/walk_set/spec.json
 
@@ -96,7 +97,8 @@ def main():
     saved = failed = 0
     for j, job in enumerate(jobs, 1):
         name = job["name"]
-        n_frames = int(round(float(job["duration"]) * fps))
+        trim = int(round(float(job.get("trim_start", 0.0)) * fps))  # start-up frames generated, then cut off
+        n_frames = int(round(float(job["duration"]) * fps)) + trim
         speed, yaw = float(job.get("speed", 0.0)), float(job.get("yaw_rate", 0.0))
         path_speed = float(job.get("path_speed", speed))  # human speed; the retargeter scales it to `speed`
         print(f"[{j}/{len(jobs)}] {name}: '{job['prompt']}' {job['duration']} s, v={speed:.2f} m/s, "
@@ -121,10 +123,10 @@ def main():
                 joints = torch.from_numpy(res["posed_joints"][i]).to(device)
                 rots = torch.from_numpy(res["global_rot_mats"][i]).to(device)
                 local = global_rots_to_local_rots(rots, out_skel)
-                save_motion_bvh(str(out / f"{stem}.bvh"), local, joints[:, out_skel.root_idx, :], skeleton=out_skel,
-                                fps=fps)
-                # what the generated root actually did, measured the same way as the target (heading frame)
-                root = res["posed_joints"][i][:, out_skel.root_idx, :]
+                # keep only the steady part: the stand-to-speed ramp (and the rhythm wobble right after it) is cut
+                save_motion_bvh(str(out / f"{stem}.bvh"), local[trim:], joints[trim:, out_skel.root_idx, :],
+                                skeleton=out_skel, fps=fps)
+                root = res["posed_joints"][i][trim:, out_skel.root_idx, :]
                 dist = float(((root[-1, [0, 2]] - root[0, [0, 2]]) ** 2).sum() ** 0.5)
                 record = {"generator": "NVIDIA Kimodo", "model": resolved, "prompt": job["prompt"],
                           "duration": job["duration"], "seed": job.get("seed"), "sample": i,
@@ -132,7 +134,7 @@ def main():
                           "batch": spec.get("batch"), "style": job.get("style"),
                           "target_speed": speed, "target_yaw_rate": yaw, "path_speed": path_speed,
                           "speed_scale": job.get("speed_scale", 1.0), "robot": job.get("robot"), "ramp": float(job.get("ramp", 1.0)),
-                          "root_distance_m": round(dist, 3),
+                          "trim_start": trim / fps, "root_distance_m": round(dist, 3),
                           "created": dt.datetime.now().isoformat(timespec="seconds"), "file": f"{stem}.bvh",
                           "license_note": "Model weights: NVIDIA Open Model License. NVIDIA claims no ownership of outputs."}
                 (out / f"{stem}.json").write_text(json.dumps(record, indent=2), encoding="utf-8")

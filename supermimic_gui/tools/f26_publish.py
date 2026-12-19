@@ -44,7 +44,7 @@ for cid, rel in clips.items():
     reasons = qa["excluded"].get(cid, [])
     methods[rel] = {"method": "soma", "pipeline": "base (torsofix + arm-contact clear + grounding + stretch + QA)",
                     "contact_repair": True, "stretch": factor.get(cid, 1.0), "qa_ok": not reasons,
-                    "qa_reasons": reasons, "run": str(a.run)}
+                    "qa_reasons": reasons, "qa_warnings": qa.get("warnings", {}).get(cid, []), "run": str(a.run)}
     print(f"[F26] {rel}: QA {'ok' if not reasons else 'EXCLUDED from training: ' + '; '.join(reasons)}"
           f" | stretch x{factor.get(cid, 1.0):.2f}", flush=True)
 record.write_text(json.dumps(methods, indent=1, sort_keys=True) + "\n")
