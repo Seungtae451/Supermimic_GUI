@@ -52,6 +52,9 @@ aside{border-right:1px solid var(--line)}section.side{border-left:1px solid var(
 .stage video,.stage iframe{width:100%;height:100%;border:0;display:block;object-fit:contain;background:#000}
 .stage .msg{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--mute);padding:30px}
 .stage .msg h2{color:var(--text);font-weight:600;margin:0 0 6px;font-size:18px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}.seg button{border:0;border-radius:0;padding:2px 10px;font-size:12px}.seg button.on{background:var(--acc,#3b82f6);color:#fff}
+table.ct{border-collapse:collapse;width:100%;font-size:12px}table.ct th,table.ct td{padding:3px 6px;border-bottom:1px solid var(--line);text-align:right}table.ct th:first-child,table.ct td:first-child{text-align:left}
+table.ct tr.on td{background:rgba(90,150,255,.15)}table.ct tr{cursor:pointer}.bad{color:var(--warn,#f59e0b)}
 .gctl{position:absolute;left:10px;right:10px;bottom:8px;display:flex;gap:8px;align-items:center;background:rgba(0,0,0,.55);padding:4px 8px;border-radius:8px;color:#ddd;font-size:12px}
 .gctl input[type=range]{flex:1}.gctl button{padding:2px 10px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:10px 12px}
@@ -125,12 +128,26 @@ body.f26 .g1only,body:not(.f26) .f26only{display:none!important}
   <div class="log" id="glog"></div>
  </div>
  <section class="side">
-  <div class="h"><span>새 동작 생성</span></div>
-  <div class="box">
+  <div class="h"><span>새 동작 생성</span><span class="r"><span class="seg"><button id="gmode1" class="on">하나</button><button id="gmode2">속도별 배치</button></span></span></div>
+  <div class="box" id="gsingle">
    <label class="field"><span>이름</span><input id="gname" placeholder="비우면 자동 (kimodo_날짜)" spellcheck="false"></label>
    <div class="field" style="grid-template-columns:1fr"><span>동작 설명 (영어)</span><textarea id="gprompt" rows="4" spellcheck="false" placeholder="A person walks forward and waves with the right hand."></textarea></div>
    <div class="row2"><label class="field" style="grid-template-columns:60px 1fr"><span>길이(초)</span><input id="gdur" value="5" title="공백으로 나눠 문장별 길이 지정 가능 (예: 4 3)"></label>
     <label class="field" style="grid-template-columns:50px 1fr"><span>샘플</span><input id="gn" type="number" min="1" max="16" value="2" title="같은 설명으로 여러 버전 생성"></label></div>
+  </div>
+  <div class="box hide" id="gbatch">
+   <div class="note">루트 경로 제약으로 <b>속도(m/s)</b>와 <b>회전 속도(yaw rate, rad/s, +는 왼쪽)</b>를 직접 지정합니다. 프롬프트 × 속도 × yaw rate × 샘플 만큼 만들고, 모델은 한 번만 불러옵니다.</div>
+   <div class="row2"><label class="field" style="grid-template-columns:60px 1fr"><span>배치 이름</span><input id="gbname" placeholder="예: walk_set1" spellcheck="false"></label>
+    <label class="field" style="grid-template-columns:50px 1fr"><span>스타일</span><select id="gbstyle"><option value="walk">걷기</option><option value="run">달리기</option><option value="">기타</option></select></label></div>
+   <div class="field" style="grid-template-columns:1fr"><span>프롬프트 (한 줄에 하나)</span><textarea id="gbprompts" rows="3" spellcheck="false">A person walks forward naturally.</textarea></div>
+   <label class="field" style="grid-template-columns:120px 1fr"><span>속도 (m/s)</span><input id="gbspeeds" value="0.2 0.4 0.6 0.8 1.0 1.2 1.4" spellcheck="false" title="공백으로 구분"></label>
+   <label class="field" style="grid-template-columns:120px 1fr"><span>yaw rate (rad/s)</span><input id="gbyaws" value="0" spellcheck="false" title="공백으로 구분. 예: -0.6 -0.3 0 0.3 0.6"></label>
+   <div class="row2"><label class="field" style="grid-template-columns:60px 1fr"><span>길이(초)</span><input id="gbdur" type="number" min="1" max="30" step="0.5" value="6"></label>
+    <label class="field" style="grid-template-columns:50px 1fr"><span>샘플</span><input id="gbn" type="number" min="1" max="8" value="2"></label></div>
+   <label class="field" style="grid-template-columns:120px 1fr"><span>가속 구간 (초)</span><input id="gbramp" type="number" min="0" max="5" step="0.25" value="1" title="처음 이 시간 동안 0에서 목표 속도까지 부드럽게 올립니다"></label>
+   <div class="note" id="gbcount"></div>
+  </div>
+  <div class="box">
    <div class="row2"><label class="field" style="grid-template-columns:60px 1fr"><span>Seed</span><input id="gseed" type="number" placeholder="랜덤"></label>
     <label class="field" style="grid-template-columns:50px 1fr"><span>Steps</span><input id="gsteps" type="number" min="10" max="1000" value="100"></label></div>
    <label class="field"><span>모델</span><select id="gmodel"></select></label>
@@ -348,7 +365,9 @@ function appendLog(kind,lines){const box=$(LOGS[kind]),stick=box.scrollTop+box.c
   box.append(frag);while(box.childNodes.length>3000)box.firstChild.remove();if(stick)box.scrollTop=box.scrollHeight}
 function jobEnded(kind,r){const ok=r.state==='done';toast(`${{kimodo:'동작 생성',retarget:'리타게팅',train:'학습',play:'시뮬레이션',onnx:'ONNX 내보내기'}[kind]} ${ok?'완료':r.state}`,ok?'good':'err');
   if(kind==='kimodo'){loadBvh().then(()=>{const r0=ok&&((r.meta||{}).rels||[])[0];const b=r0&&S.bvh.find(x=>x.rel===r0);
-      if(b){S.gcur=b.rel;renderGen();showGen(b)}});if(ok&&(r.meta||{}).auto_retarget&&r.meta.rels)autoRetarget(r.meta.rels)}
+      if(b){S.gcur=b.rel;renderGen();showGen(b)}
+      const have=new Set(S.bvh.map(x=>x.rel)),rels=((r.meta||{}).rels||[]).filter(x=>have.has(x));
+      if(ok&&(r.meta||{}).auto_retarget&&rels.length)autoRetarget(rels)})}
   if(kind==='retarget'){loadHold();loadMotions()}
   if(kind==='retarget')loadBvh().then(()=>{if(S.bcur)showBvh(S.bcur)});if(kind==='train'||kind==='onnx')loadRuns()}
 for(const k of Object.keys(STOPS))$(STOPS[k]).onclick=async()=>{try{await api('/api/stop',{kind:k});toast('중지 요청을 보냈습니다')}catch(e){toast(e.message,'err')}};
@@ -499,9 +518,23 @@ function renderGen(){const L=$('glist');L.replaceChildren();const gen=S.bvh.filt
   for(const b of gen){const it=el('div',{className:'item nochk'+(S.gcur===b.rel?' on':''),title:b.prompt||b.rel},[
     el('i',{className:'dot '+(b.npz?'g':b.csv?'y':'')}),el('span',{className:'n',textContent:b.rel.slice(7)}),el('span',{className:'t',textContent:b.duration!=null?fmtDur(b.duration):''})]);
     it.onclick=()=>{S.gcur=b.rel;renderGen();showGen(b)};L.append(it)}}
+const f2=(v,d=2)=>v==null?'–':(+v).toFixed(d);
+function clipQA(b){return b.qa_ok===false?'제외':b.qa_ok===true?'통과':b.npz?'–':''}
 function showGen(b){$('gtitle').textContent=b.rel.slice(7);BV.load(b.rel);
-  $('gbody').replaceChildren(el('div',{className:'kv'},[['프롬프트',b.prompt||'–'],['길이',b.duration!=null?`${fmtDur(b.duration)} · ${b.frames} frames · ${b.fps} fps`:'–'],
-    ['리타게팅',b.npz?'완료 (학습 데이터 준비됨)':b.csv?'CSV만 있음':'아직 안 함'],['파일','Data/human_soma_data/'+b.rel+'.bvh']].flatMap(([k,v])=>[el('span',{textContent:k}),el('b',{textContent:v})])))}
+  const kv=[['프롬프트',b.prompt||'–'],['길이',b.duration!=null?`${fmtDur(b.duration)} · ${b.frames} frames · ${b.fps} fps`:'–']];
+  if(b.target_speed!=null)kv.push(['목표',`${f2(b.target_speed)} m/s · yaw ${f2(b.target_yaw_rate)} rad/s`+(b.style?` · ${b.style}`:'')]);
+  if(b.meas)kv.push(['리타게팅 결과',`${f2(b.meas.vx)} m/s · yaw ${f2(b.meas.yaw)} rad/s`]);
+  kv.push(['리타게팅',b.npz?(b.qa_ok===false?'QA 제외: '+(b.qa_reasons||[]).join(', '):'완료 (학습 데이터 준비됨)'):b.csv?'CSV만 있음':'아직 안 함'],['파일','Data/human_soma_data/'+b.rel+'.bvh']);
+  const parts=[el('div',{className:'kv'},kv.flatMap(([k,v])=>[el('span',{textContent:k}),el('b',{textContent:v})]))];
+  const dir=b.rel.slice(0,b.rel.lastIndexOf('/')),same=S.bvh.filter(x=>x.rel.slice(0,x.rel.lastIndexOf('/'))===dir&&x.target_speed!=null);
+  if(same.length>1){const rows=same.map(x=>{const dv=x.meas?x.meas.vx-x.target_speed:null;
+      const tr=el('tr',{className:x.rel===b.rel?'on':''},[x.rel.slice(dir.length+1),f2(x.target_speed),f2(x.meas&&x.meas.vx),f2(dv),f2(x.target_yaw_rate),f2(x.meas&&x.meas.yaw),clipQA(x)]
+        .map((t,i)=>el('td',{textContent:t,className:(i===3&&dv!=null&&Math.abs(dv)>0.15)||(i===6&&t==='제외')?'bad':''})));
+      tr.onclick=()=>{S.gcur=x.rel;renderGen();showGen(x)};return tr});
+    const ok=same.filter(x=>x.qa_ok!==false&&x.npz).length;
+    parts.push(el('div',{className:'ttl',style:'margin-top:10px'},[el('b',{textContent:`배치 ${dir.slice(7)||'kimodo'}: ${same.length}개, 학습 가능 ${ok}개`})]),
+      el('table',{className:'ct'},[el('tr',{},['클립','목표 v','실제 v','차이','목표 yaw','실제 yaw','QA'].map(t=>el('th',{textContent:t}))),...rows]))}
+  $('gbody').replaceChildren(...parts)}
 
 // ---------------- BVH viewer (Kimodo / SOMA human motion, drawn on a canvas)
 function parseBvh(txt){const tok=txt.split(/\s+/).filter(Boolean);let i=0;const joints=[],chans=[];
@@ -581,7 +614,24 @@ $('gdel').onclick=async()=>{const b=$('gdel');if(!S.gcur){toast('삭제할 클�
 $('gtoret').onclick=()=>{if(S.gcur){S.bsel.add(S.gcur);setTab('retarget');showBvh(S.gcur)}else setTab('retarget')};
 $('hfsave').onclick=async()=>{try{await api('/api/hf_token',{token:$('hftoken').value});$('hftoken').value='';toast('Hugging Face 토큰을 저장했습니다','good');
   S.env=(await api('/api/state')).env;renderEnv()}catch(e){toast(e.message,'err')}};
-$('gstart').onclick=async()=>{const body={name:$('gname').value,prompt:$('gprompt').value,duration:$('gdur').value.trim(),num_samples:+$('gn').value,
+S.gmode=localStorage.gmode||'single';
+function setGMode(m){S.gmode=m;localStorage.gmode=m;$('gmode1').classList.toggle('on',m==='single');$('gmode2').classList.toggle('on',m==='batch');
+  $('gsingle').classList.toggle('hide',m!=='single');$('gbatch').classList.toggle('hide',m!=='batch');$('gstart').textContent=m==='batch'?'배치 생성':'동작 생성';gbCount()}
+function gbCount(){const n=t=>t.trim().split(/[\s,]+/).filter(Boolean).length;const p=$('gbprompts').value.split('\n').filter(x=>x.trim()).length;
+  const tot=p*Math.max(1,n($('gbspeeds').value))*Math.max(1,n($('gbyaws').value))*(+$('gbn').value||1);
+  $('gbcount').textContent=`총 ${tot}개 클립 (프롬프트 ${p} × 속도 ${Math.max(1,n($('gbspeeds').value))} × yaw ${Math.max(1,n($('gbyaws').value))} × 샘플 ${+$('gbn').value||1})`}
+['gbprompts','gbspeeds','gbyaws','gbn'].forEach(id=>$(id).addEventListener('input',gbCount));
+$('gmode1').onclick=()=>setGMode('single');$('gmode2').onclick=()=>setGMode('batch');
+$('gbstyle').onchange=()=>{const st=$('gbstyle').value;if(st==='run'){$('gbprompts').value='A person runs forward.';$('gbspeeds').value='1.2 1.4 1.6 1.8 2.0'}
+  else if(st==='walk'){$('gbprompts').value='A person walks forward naturally.';$('gbspeeds').value='0.2 0.4 0.6 0.8 1.0 1.2 1.4'}gbCount()};
+setGMode(S.gmode);
+async function startBatch(){const body={name:$('gbname').value.trim(),prompts:$('gbprompts').value,speeds:$('gbspeeds').value,yaw_rates:$('gbyaws').value,
+  duration:+$('gbdur').value,num_samples:+$('gbn').value,ramp:+$('gbramp').value,style:$('gbstyle').value,seed:$('gseed').value,steps:+$('gsteps').value,
+  model:$('gmodel').value,text_encoder_cpu:$('gcpu').checked,no_postprocess:$('gnopost').checked,auto_retarget:$('gauto').checked};
+  if(!S.env.hf_token&&!confirmNoToken())return;
+  try{const r=await api('/api/kimodo_batch',body);$('glog').textContent='';S.jobs.kimodo.since=0;
+    toast(`배치 생성 시작: ${r.meta.name} (${r.meta.rels.length}개)`,'good')}catch(e){toast(e.message,'err')}}
+$('gstart').onclick=async()=>{if(S.gmode==='batch')return startBatch();const body={name:$('gname').value,prompt:$('gprompt').value,duration:$('gdur').value.trim(),num_samples:+$('gn').value,
   seed:$('gseed').value,steps:+$('gsteps').value,model:$('gmodel').value,text_encoder_cpu:$('gcpu').checked,no_postprocess:$('gnopost').checked,auto_retarget:$('gauto').checked};
   if(!S.env.hf_token&&!confirmNoToken())return;
   try{const r=await api('/api/kimodo',body);$('glog').textContent='';S.jobs.kimodo.since=0;

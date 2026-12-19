@@ -177,18 +177,63 @@ def npz_info(path):
         return {"error": "unreadable"}
 
 
+_CMD_CACHE = {}
+
+
+def npz_command(path):
+    """Mean forward speed (m/s) and yaw rate (rad/s) of a labeled F26 clip's velocity_command table, stdlib only."""
+    try:
+        key = (str(path), path.stat().st_mtime)
+    except OSError:
+        return None
+    if key in _CMD_CACHE:
+        return _CMD_CACHE[key]
+    import array
+    val = None
+    try:
+        with zipfile.ZipFile(path) as zf:
+            if "velocity_command.npy" in zf.namelist():
+                with zf.open("velocity_command.npy") as f:
+                    magic = f.read(8)
+                    hlen = int.from_bytes(f.read(2 if magic[6] == 1 else 4), "little")
+                    hdr = ast.literal_eval(f.read(hlen).decode("latin1"))
+                    code = {"<f4": "f", "<f8": "d"}.get(hdr["descr"])
+                    shape = hdr["shape"]
+                    if code and len(shape) == 2 and shape[1] >= 3 and not hdr.get("fortran_order") and shape[0]:
+                        a = array.array(code)
+                        a.frombytes(f.read())
+                        n, c = shape
+                        val = {"vx": round(sum(a[i * c] for i in range(n)) / n, 3),
+                               "yaw": round(sum(a[i * c + 2] for i in range(n)) / n, 3)}
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile, SyntaxError, IndexError):
+        val = None
+    _CMD_CACHE[key] = val
+    return val
+
+
 def list_bvh(robot):
     csv_dir, npz_dir = robot_paths(robot)
+    qa = F26.methods_record(npz_dir) if is_f26(robot) else {}
     out = []
     for p in sorted(HUMAN_DIR.rglob("*.bvh")):
         rel = p.relative_to(HUMAN_DIR).with_suffix("").as_posix()
         info = bvh_info(p)
         meta = p.with_suffix(".json")
         if meta.exists():
-            info["prompt"] = read_json(meta).get("prompt")
-        out.append({"rel": rel, **info, "csv": (csv_dir / f"{rel}.csv").exists(),
-                    "npz": (npz_dir / f"{rel}.npz").exists(),
-                    "preview": (PREVIEWS / robot / f"{rel}.mp4").exists()})
+            m = read_json(meta)
+            info["prompt"] = m.get("prompt")
+            for k in ("target_speed", "target_yaw_rate", "style", "batch"):
+                if m.get(k) is not None:
+                    info[k] = m[k]
+        npz = npz_dir / f"{rel}.npz"
+        item = {"rel": rel, **info, "csv": (csv_dir / f"{rel}.csv").exists(), "npz": npz.exists(),
+                "preview": (PREVIEWS / robot / f"{rel}.mp4").exists()}
+        if is_f26(robot) and item["npz"]:
+            item["meas"] = npz_command(npz)
+            if rel in qa:
+                item["qa_ok"] = qa[rel].get("qa_ok")
+                item["qa_reasons"] = qa[rel].get("qa_reasons")
+        out.append(item)
     return out
 
 
@@ -494,6 +539,72 @@ def act_kimodo(req):
         args.append("--no-postprocess")
     return start_job("kimodo", [{"cmd": [str(a) for a in args], "env": gpu_env()}],
                      {"name": name, "rels": rels, "prompt": prompt, "auto_retarget": bool(req.get("auto_retarget"))})
+
+
+def num_list(text, lo, hi, what):
+    vals = []
+    for t in str(text or "").replace(",", " ").split():
+        try:
+            v = float(t)
+        except ValueError:
+            raise ValueError(f"{what}: 숫자를 공백으로 나눠 입력하세요 ({t})")
+        if not lo <= v <= hi:
+            raise ValueError(f"{what}: {lo}–{hi} 범위로 입력하세요 ({t})")
+        vals.append(v)
+    return vals
+
+
+def act_kimodo_batch(req):
+    """Prompts x speeds x yaw rates -> one Kimodo process (model loaded once) with a root-path constraint per job."""
+    kpy = kimodo_py()
+    if not Path(kpy).exists():
+        raise ValueError("Kimodo 환경이 없습니다. scripts/setup.sh 를 실행하거나 f26_settings.json 의 kimodo_python 을 지정하세요.")
+    batch = (req.get("name") or "").strip() or f"batch_{time.strftime('%Y%m%d_%H%M%S')}"
+    if not NAME_OK.match(batch):
+        raise ValueError("배치 이름: 영문/숫자/_ . - 만 사용하세요.")
+    prompts = [" ".join(l.split()) for l in str(req.get("prompts") or "").splitlines() if l.strip()]
+    if not prompts or any(len(x) > 500 for x in prompts):
+        raise ValueError("프롬프트를 한 줄에 하나씩 입력하세요 (줄당 500자 이하).")
+    speeds = num_list(req.get("speeds"), 0.0, 4.0, "속도") or [0.0]
+    yaws = num_list(req.get("yaw_rates", "0"), -3.0, 3.0, "yaw rate") or [0.0]
+    duration = float(req.get("duration", 6))
+    ramp = float(req.get("ramp", 1.0))
+    n = int(req.get("num_samples", 1))
+    steps = int(req.get("steps", 100))
+    model = req.get("model") or "kimodo-soma-rp"
+    if model not in KIMODO_MODELS:
+        raise ValueError("Unknown Kimodo model.")
+    if not (1 <= n <= 8 and 10 <= steps <= 1000 and 1 <= duration <= 30 and 0 <= ramp <= duration / 2):
+        raise ValueError("샘플 1–8개, 길이 1–30초, ramp 0–길이/2, diffusion steps 10–1000 범위로 입력하세요.")
+    total = len(prompts) * len(speeds) * len(yaws) * n
+    if total > 400:
+        raise ValueError(f"한 번에 최대 400개까지 생성합니다 (지금 {total}개).")
+    out_dir = KIMODO_OUT / batch
+    if out_dir.exists() and any(out_dir.glob("*.bvh")) and not req.get("overwrite"):
+        raise ValueError(f"배치 '{batch}' 가 이미 있습니다. 다른 이름을 쓰세요.")
+    seed0 = int(req["seed"]) if str(req.get("seed", "")).strip() else int(time.time()) % 100000
+    style = (req.get("style") or "").strip()[:40] or None
+    jobs, rels = [], []
+    for pi, prompt in enumerate(prompts):
+        for v in speeds:
+            for w in yaws:
+                tag = f"p{pi}_v{v:.2f}_y{w:+.2f}".replace("+", "p").replace("-", "m")
+                jobs.append({"name": tag, "prompt": prompt, "duration": duration, "speed": v, "yaw_rate": w,
+                             "ramp": ramp, "num_samples": n, "seed": seed0 + len(jobs), "style": style})
+                rels += [f"kimodo/{batch}/{tag}_{i:02d}" for i in range(n)]
+    work = RUNS / "kimodo" / batch
+    spec = {"model": model, "steps": steps, "postprocess": not req.get("no_postprocess"), "batch": batch,
+            "out_dir": str(out_dir), "work_dir": str(work), "jobs": jobs}
+
+    def prepare():
+        work.mkdir(parents=True, exist_ok=True)
+        (work / "spec.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
+    args = [kpy, TOOLS / "kimodo_batch.py", "--spec", work / "spec.json"]
+    if req.get("text_encoder_cpu"):
+        args.append("--text-encoder-cpu")
+    return start_job("kimodo", [{"before": prepare, "cmd": [str(a) for a in args], "env": gpu_env()}],
+                     {"name": batch, "rels": rels, "prompt": " / ".join(prompts), "batch": True,
+                      "auto_retarget": bool(req.get("auto_retarget"))})
 
 
 def hold_status(robot):
@@ -966,7 +1077,8 @@ class Handler(BaseHTTPRequestHandler):
                        "/api/soma_viewer": act_soma_viewer, "/api/import_samples": act_import_samples,
                        "/api/train": act_train, "/api/play": act_play, "/api/kimodo": act_kimodo,
                        "/api/hf_token": act_hf_token, "/api/hold_import": act_hold_import,
-                       "/api/f26_onnx": act_f26_onnx, "/api/delete_clip": act_delete_clip}
+                       "/api/f26_onnx": act_f26_onnx, "/api/delete_clip": act_delete_clip,
+                       "/api/kimodo_batch": act_kimodo_batch}
             if path in actions:
                 return self.reply(actions[path](req))
             if path == "/api/stop":
