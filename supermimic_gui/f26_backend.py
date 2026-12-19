@@ -358,7 +358,11 @@ def onnx_files(run_dir):
 
 
 def play_step(run_dir, checkpoint, port):
+    """HR2 play_velocity.py, or tools/f26_train/play_velocity_turn.py (yaw slider) for runs trained with turning."""
     p = paths()
-    return {"cmd": [str(p["sm_python"]), "-u", str(p["sm_dir"] / "play_velocity.py"), "--robot", str(p["robot_xml"]),
+    config = run_dir / "run_config.json"
+    turning = config.is_file() and "turn" in json.loads(config.read_text(encoding="utf-8"))
+    script = TOOLS / "f26_train/play_velocity_turn.py" if turning else p["sm_dir"] / "play_velocity.py"
+    return {"cmd": [str(p["sm_python"]), "-u", str(script), "--robot", str(p["robot_xml"]),
                     "--checkpoint", str(run_dir / checkpoint), "--port", str(port)],
             "cwd": str(p["sm_dir"]), "unset": NO_PYTHONPATH}
