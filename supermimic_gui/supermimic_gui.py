@@ -871,6 +871,11 @@ class Handler(BaseHTTPRequestHandler):
                 if q["file"] not in F26.onnx_files(run_dir):
                     raise FileNotFoundError(q["file"])
                 self.send_file(run_dir / q["file"], "application/octet-stream", download=q["file"])
+            elif url.path == "/bvh":
+                path = rel_ok(HUMAN_DIR, f"{q['rel']}.bvh")
+                if not path.is_file():
+                    raise FileNotFoundError(q["rel"])
+                self.send_file(path, "text/plain; charset=utf-8")
             elif url.path == "/preview":
                 robot = q.get("robot", "unitree_g1")
                 robot_cfg(robot)

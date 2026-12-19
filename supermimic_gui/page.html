@@ -52,6 +52,8 @@ aside{border-right:1px solid var(--line)}section.side{border-left:1px solid var(
 .stage video,.stage iframe{width:100%;height:100%;border:0;display:block;object-fit:contain;background:#000}
 .stage .msg{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--mute);padding:30px}
 .stage .msg h2{color:var(--text);font-weight:600;margin:0 0 6px;font-size:18px}
+.gctl{position:absolute;left:10px;right:10px;bottom:8px;display:flex;gap:8px;align-items:center;background:rgba(0,0,0,.55);padding:4px 8px;border-radius:8px;color:#ddd;font-size:12px}
+.gctl input[type=range]{flex:1}.gctl button{padding:2px 10px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:10px 12px}
 .card .ttl{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--mute);margin-bottom:6px}
 .card .ttl b{color:var(--text);font-weight:600}
@@ -105,7 +107,11 @@ body.f26 .g1only,body:not(.f26) .f26only{display:none!important}
   <div class="list" id="glist"></div>
  </aside>
  <div class="center">
-  <div class="card" id="gcard" style="flex:1;min-height:200px;overflow:auto">
+  <div class="stage" id="gstage" style="min-height:300px"><canvas id="gcanvas" style="width:100%;height:100%;cursor:grab"></canvas>
+   <div class="msg" id="gmsg"><div><h2>생성 동작 미리보기</h2>왼쪽에서 생성한 모션을 고르면 사람(SOMA) 동작이 여기서 바로 재생됩니다.<br>드래그로 회전, 휠로 확대/축소.</div></div>
+   <div class="gctl hide" id="gctl"><button id="gplay">⏸</button><input type="range" id="gseek" min="0" max="0" value="0"><span id="gtime">0.0 s</span>
+    <label class="chk" style="margin:0"><input type="checkbox" id="gfollow" checked> 따라가기</label></div></div>
+  <div class="card" id="gcard" style="flex:none;max-height:38%;overflow:auto">
    <div class="ttl"><b id="gtitle">텍스트로 사람 동작 만들기</b></div>
    <div id="gbody" class="note" style="font-size:13px">
     오른쪽에 영어로 동작을 설명하면 NVIDIA <b>Kimodo</b>가 SOMA 스켈레톤 BVH를 만듭니다. 결과는
@@ -341,7 +347,8 @@ function appendLog(kind,lines){const box=$(LOGS[kind]),stick=box.scrollTop+box.c
   for(const l of lines){const d=el('div',{textContent:l});if(/error|traceback|failed/i.test(l)&&!/\b0 failed\b/.test(l))d.className='e';else if(l.startsWith('$ ')||l.startsWith('[GUI]'))d.className='c';frag.append(d)}
   box.append(frag);while(box.childNodes.length>3000)box.firstChild.remove();if(stick)box.scrollTop=box.scrollHeight}
 function jobEnded(kind,r){const ok=r.state==='done';toast(`${{kimodo:'동작 생성',retarget:'리타게팅',train:'학습',play:'시뮬레이션',onnx:'ONNX 내보내기'}[kind]} ${ok?'완료':r.state}`,ok?'good':'err');
-  if(kind==='kimodo'){loadBvh();if(ok&&(r.meta||{}).auto_retarget&&r.meta.rels)autoRetarget(r.meta.rels)}
+  if(kind==='kimodo'){loadBvh().then(()=>{const r0=ok&&((r.meta||{}).rels||[])[0];const b=r0&&S.bvh.find(x=>x.rel===r0);
+      if(b){S.gcur=b.rel;renderGen();showGen(b)}});if(ok&&(r.meta||{}).auto_retarget&&r.meta.rels)autoRetarget(r.meta.rels)}
   if(kind==='retarget'){loadHold();loadMotions()}
   if(kind==='retarget')loadBvh().then(()=>{if(S.bcur)showBvh(S.bcur)});if(kind==='train'||kind==='onnx')loadRuns()}
 for(const k of Object.keys(STOPS))$(STOPS[k]).onclick=async()=>{try{await api('/api/stop',{kind:k});toast('중지 요청을 보냈습니다')}catch(e){toast(e.message,'err')}};
@@ -492,9 +499,76 @@ function renderGen(){const L=$('glist');L.replaceChildren();const gen=S.bvh.filt
   for(const b of gen){const it=el('div',{className:'item nochk'+(S.gcur===b.rel?' on':''),title:b.prompt||b.rel},[
     el('i',{className:'dot '+(b.npz?'g':b.csv?'y':'')}),el('span',{className:'n',textContent:b.rel.slice(7)}),el('span',{className:'t',textContent:b.duration!=null?fmtDur(b.duration):''})]);
     it.onclick=()=>{S.gcur=b.rel;renderGen();showGen(b)};L.append(it)}}
-function showGen(b){$('gtitle').textContent=b.rel.slice(7);
+function showGen(b){$('gtitle').textContent=b.rel.slice(7);BV.load(b.rel);
   $('gbody').replaceChildren(el('div',{className:'kv'},[['프롬프트',b.prompt||'–'],['길이',b.duration!=null?`${fmtDur(b.duration)} · ${b.frames} frames · ${b.fps} fps`:'–'],
     ['리타게팅',b.npz?'완료 (학습 데이터 준비됨)':b.csv?'CSV만 있음':'아직 안 함'],['파일','Data/human_soma_data/'+b.rel+'.bvh']].flatMap(([k,v])=>[el('span',{textContent:k}),el('b',{textContent:v})])))}
+
+// ---------------- BVH viewer (Kimodo / SOMA human motion, drawn on a canvas)
+function parseBvh(txt){const tok=txt.split(/\s+/).filter(Boolean);let i=0;const joints=[],chans=[];
+  function node(parent){const name=tok[i++];const j={name,parent,offset:[0,0,0],ch:[],ci:0};const idx=joints.length;joints.push(j);
+    if(tok[i++]!=='{')throw Error('BVH 파싱 실패');
+    while(i<tok.length){const t=tok[i++];
+      if(t==='OFFSET'){j.offset=[+tok[i],+tok[i+1],+tok[i+2]];i+=3}
+      else if(t==='CHANNELS'){const n=+tok[i++];j.ci=chans.length;for(let k=0;k<n;k++){j.ch.push(tok[i++]);chans.push(idx)}}
+      else if(t==='JOINT')node(idx);
+      else if(t==='End'){i++;const e={name:j.name+'_end',parent:idx,offset:[0,0,0],ch:[],ci:0,end:true};joints.push(e);i++;
+        while(tok[i]!=='}'){if(tok[i]==='OFFSET'){e.offset=[+tok[i+1],+tok[i+2],+tok[i+3]];i+=4}else i++}i++}
+      else if(t==='}')return}}
+  while(tok[i]!=='ROOT'&&i<tok.length)i++;i++;node(-1);
+  while(tok[i]!=='MOTION'&&i<tok.length)i++;i++;
+  i++;const nf=+tok[i++];i+=2;const dt=+tok[i++];const nc=chans.length;
+  const data=new Float32Array(nf*nc);for(let k=0;k<nf*nc;k++)data[k]=+tok[i+k];
+  return {joints,nf,dt,nc,data}}
+function bvhFrame(b,f){// world positions of every joint for frame f
+  const P=new Float32Array(b.joints.length*3),R=new Array(b.joints.length),row=f*b.nc;
+  const mul=(a,c)=>[a[0]*c[0]+a[1]*c[3]+a[2]*c[6],a[0]*c[1]+a[1]*c[4]+a[2]*c[7],a[0]*c[2]+a[1]*c[5]+a[2]*c[8],
+    a[3]*c[0]+a[4]*c[3]+a[5]*c[6],a[3]*c[1]+a[4]*c[4]+a[5]*c[7],a[3]*c[2]+a[4]*c[5]+a[5]*c[8],
+    a[6]*c[0]+a[7]*c[3]+a[8]*c[6],a[6]*c[1]+a[7]*c[4]+a[8]*c[7],a[6]*c[2]+a[7]*c[5]+a[8]*c[8]];
+  b.joints.forEach((j,k)=>{let off=j.offset.slice(),r=[1,0,0,0,1,0,0,0,1];
+    j.ch.forEach((c,m)=>{const v=b.data[row+j.ci+m];
+      if(c[1]==='p'){off['XYZ'.indexOf(c[0])]=v}
+      else{const a=v*Math.PI/180,co=Math.cos(a),si=Math.sin(a);
+        r=mul(r,c[0]==='X'?[1,0,0,0,co,-si,0,si,co]:c[0]==='Y'?[co,0,si,0,1,0,-si,0,co]:[co,-si,0,si,co,0,0,0,1])}});
+    if(j.parent<0){R[k]=r;P.set(off,0);return}
+    const pr=R[j.parent],p=j.parent*3;
+    P[k*3]=P[p]+pr[0]*off[0]+pr[1]*off[1]+pr[2]*off[2];P[k*3+1]=P[p+1]+pr[3]*off[0]+pr[4]*off[1]+pr[5]*off[2];
+    P[k*3+2]=P[p+2]+pr[6]*off[0]+pr[7]*off[1]+pr[8]*off[2];R[k]=mul(pr,r)});
+  return P}
+const BV={b:null,frames:null,rel:null,t0:0,play:true,f:0,yaw:0.6,pitch:0.25,zoom:1,up:1,
+  async load(rel){if(this.rel===rel&&this.b)return;this.rel=rel;$('gmsg').classList.remove('hide');$('gmsg').firstElementChild.innerHTML='<h2>불러오는 중…</h2>';
+    try{const txt=await (await fetch(`/bvh?rel=${q(rel)}`)).text();if(this.rel!==rel)return;const b=parseBvh(txt);
+      this.frames=Array.from({length:b.nf},(_,f)=>bvhFrame(b,f));this.b=b;
+      const P=this.frames[0];const ext=[0,1,2].map(a=>{let lo=1e9,hi=-1e9;for(let k=a;k<P.length;k+=3){lo=Math.min(lo,P[k]);hi=Math.max(hi,P[k])}return hi-lo});
+      this.up=ext.indexOf(Math.max(...ext));this.h=ext[this.up]||1;
+      let lo=1e9;for(const F of this.frames)for(let k=this.up;k<F.length;k+=3)lo=Math.min(lo,F[k]);this.floor=lo;
+      $('gseek').max=b.nf-1;this.f=0;this.t0=performance.now();this.play=true;$('gplay').textContent='⏸';
+      $('gmsg').classList.add('hide');$('gctl').classList.remove('hide')}
+    catch(e){$('gmsg').firstElementChild.innerHTML='<h2>BVH를 읽지 못했습니다</h2>'+e.message}},
+  // map a BVH point to a Z-up frame: x, y horizontal, z up
+  zup(P,k){const p=[P[k],P[k+1],P[k+2]];if(this.up===2)return p;if(this.up===1)return [p[2],p[0],p[1]];return [p[1],p[2],p[0]]},
+  draw(){requestAnimationFrame(()=>this.draw());const c=$('gcanvas');if(!this.b||!c.offsetParent)return;
+    const W=c.clientWidth,H=c.clientHeight,dpr=devicePixelRatio||1;if(c.width!==W*dpr||c.height!==H*dpr){c.width=W*dpr;c.height=H*dpr}
+    const g=c.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.fillStyle='#0b0d10';g.fillRect(0,0,W,H);
+    const b=this.b;if(this.play){this.f=Math.floor((performance.now()-this.t0)/1000/b.dt)%b.nf;$('gseek').value=this.f}
+    $('gtime').textContent=`${(this.f*b.dt).toFixed(2)} / ${(b.nf*b.dt).toFixed(1)} s`;
+    const P=this.frames[this.f],root=this.zup(this.frames[$('gfollow').checked?this.f:0],0);
+    const s=Math.min(W,H)*0.62/this.h*this.zoom,cy=Math.cos(this.yaw),sy=Math.sin(this.yaw),cp=Math.cos(this.pitch),sp=Math.sin(this.pitch);
+    const proj=(x,y,z)=>{x-=root[0];y-=root[1];z-=this.floor+this.h*0.5;const X=cy*x-sy*y,Y=sy*x+cy*y;const D=cp*Y+sp*z,Z=-sp*Y+cp*z;
+      const k=1/(1+D/(this.h*4/this.zoom));return [W/2+X*s*k,H/2-Z*s*k]};
+    g.strokeStyle='#1f2630';g.lineWidth=1;const gs=this.h/4,n=8,ox=Math.round(root[0]/gs)*gs,oy=Math.round(root[1]/gs)*gs;
+    for(let a=-n;a<=n;a++){let p=proj(ox+a*gs,oy-n*gs,this.floor),q2=proj(ox+a*gs,oy+n*gs,this.floor);g.beginPath();g.moveTo(...p);g.lineTo(...q2);g.stroke();
+      p=proj(ox-n*gs,oy+a*gs,this.floor);q2=proj(ox+n*gs,oy+a*gs,this.floor);g.beginPath();g.moveTo(...p);g.lineTo(...q2);g.stroke()}
+    g.lineCap='round';b.joints.forEach((j,k)=>{if(j.parent<0)return;const a=this.zup(P,j.parent*3),e=this.zup(P,k*3);
+      const side=/^(l|L)eft|^L_|_l$|^l_/.test(j.name)?'#6cb6ff':/^(r|R)ight|^R_|_r$|^r_/.test(j.name)?'#ff8a65':'#e6e6e6';
+      g.strokeStyle=side;g.lineWidth=j.end?1.5:3;g.beginPath();g.moveTo(...proj(...a));g.lineTo(...proj(...e));g.stroke()})}};
+(()=>{const c=$('gcanvas');let drag=null;
+  c.onpointerdown=e=>{drag=[e.clientX,e.clientY,BV.yaw,BV.pitch];c.setPointerCapture(e.pointerId);c.style.cursor='grabbing'};
+  c.onpointermove=e=>{if(!drag)return;BV.yaw=drag[2]-(e.clientX-drag[0])*0.01;BV.pitch=Math.max(-0.2,Math.min(1.4,drag[3]+(e.clientY-drag[1])*0.01))};
+  c.onpointerup=()=>{drag=null;c.style.cursor='grab'};
+  c.onwheel=e=>{e.preventDefault();BV.zoom=Math.max(0.3,Math.min(5,BV.zoom*Math.exp(-e.deltaY*0.001)))};
+  $('gplay').onclick=()=>{if(!BV.b)return;BV.play=!BV.play;$('gplay').textContent=BV.play?'⏸':'▶';if(BV.play)BV.t0=performance.now()-BV.f*BV.b.dt*1000};
+  $('gseek').oninput=()=>{BV.f=+$('gseek').value;BV.play=false;$('gplay').textContent='▶'};
+  BV.draw()})();
 $('greload').onclick=loadBvh;
 $('gtoret').onclick=()=>{if(S.gcur){S.bsel.add(S.gcur);setTab('retarget');showBvh(S.gcur)}else setTab('retarget')};
 $('hfsave').onclick=async()=>{try{await api('/api/hf_token',{token:$('hftoken').value});$('hftoken').value='';toast('Hugging Face 토큰을 저장했습니다','good');
