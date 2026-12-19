@@ -5,7 +5,7 @@
 #   F26_RUNTIMES=/other/dir bash supermimic_gui/tools/f26_runtimes_setup.sh
 #
 # What it builds (pinned):
-#   supermimic/      HybridRobotics/supermimic 278681e + mjlab_research 379c55e, `uv sync --frozen` (Python 3.13,
+#   supermimic/      HybridRobotics/supermimic 5fb9229 (the revision HR2 supermimic-v10/README pins) + mjlab_research 379c55e, `uv sync --frozen` (Python 3.13,
 #                    torch 2.15 cu132, warp 1.19, mujoco-warp 4.0.1) + h5py, huggingface_hub   -> sm_python
 #   soma-retargeter/ NVIDIA/soma-retargeter cbdb2b4 with its Git LFS assets
 #   umr/             hanyang9/UMR d1cdaed + HR2 soma-v10/umr-v10/umr-soma-v10.patch            -> umr_checkout
@@ -29,7 +29,7 @@ clone() {  # clone <dir> <url> <commit>
   git -C "$1" fetch -q origin "$3" 2>/dev/null || true
   git -C "$1" checkout -q "$3"
 }
-clone supermimic https://github.com/HybridRobotics/supermimic.git 278681ec185fe031a30c63b17cd6ca0eb9102f1b
+clone supermimic https://github.com/HybridRobotics/supermimic.git 5fb92297ab4fe3d86629d9f0c635334791bb0d5f
 clone mjlab_research https://github.com/HybridRobotics/mjlab_research.git 379c55e88b1dec73f93943e524a879b2ebbf45c5
 clone soma-retargeter https://github.com/NVIDIA/soma-retargeter.git cbdb2b494a2af82137bf9b6f15122d60167281c4
 git -C soma-retargeter lfs pull
