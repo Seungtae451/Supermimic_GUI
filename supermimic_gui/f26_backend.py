@@ -113,13 +113,20 @@ def write_manifest(path, rels):
             w.writerow([clip_id(rel), f"{rel}.bvh"])
 
 
-def retarget_steps(rels, human_dir, run_dir, csv_dir, npz_dir, jobs=3, device="cuda"):
-    """Kimodo/SOMA BVH -> F26 50 Hz clips. Each call uses a new run_dir: retarget.py refuses changed inputs."""
+METHODS = {"soma": "SOMA만 (v10 IK)", "umr": "SOMA + UMR"}
+
+
+def retarget_steps(rels, human_dir, run_dir, csv_dir, npz_dir, jobs=3, device="cuda", method="soma"):
+    """Kimodo/SOMA BVH -> F26 50 Hz clips. Each call uses a new run_dir: retarget.py refuses changed inputs.
+
+    method "soma": retarget.py --stage inputs (SOMA v10 IK only), its 30 Hz CSV is converted directly.
+    method "umr":  retarget.py --stage both (SOMA seed + UMR), the UMR qpos is converted.
+    """
     p = paths()
-    if device not in ("cuda", "cpu") or not 1 <= jobs <= 16:
-        raise ValueError("device must be cuda or cpu, jobs 1-16.")
-    missing = [k for k in ("hr2", "retarget", "runtime", "umr_checkout", "smplx_model", "sm_python", "robot_xml")
-               if not p[k].exists()]
+    if device not in ("cuda", "cpu") or not 1 <= jobs <= 16 or method not in METHODS:
+        raise ValueError("device must be cuda or cpu, jobs 1-16, method soma or umr.")
+    need = ("hr2", "retarget", "runtime", "smplx_model", "sm_python", "robot_xml") + (("umr_checkout",) if method == "umr" else ())
+    missing = [k for k in need if not p[k].exists()]
     if missing:
         raise ValueError("F26 리타게팅에 필요한 경로가 없습니다: " + ", ".join(f"{k}={p[k]}" for k in missing)
                          + " (f26_settings.json 확인)")
@@ -131,10 +138,12 @@ def retarget_steps(rels, human_dir, run_dir, csv_dir, npz_dir, jobs=3, device="c
         {"before": lambda: write_manifest(manifest, rels),
          "cmd": ["bash", str(p["runtime"]), str(p["retarget"]), "--manifest", str(manifest), "--source", str(human_dir),
                  "--run", str(run_dir), "--model", str(p["smplx_model"]), "--umr", str(p["umr_checkout"]),
-                 "--device", device, "--jobs", str(jobs), *clip_args],
+                 "--device", device, "--jobs", str(jobs), "--stage", "inputs" if method == "soma" else "both",
+                 *clip_args],
          "cwd": str(p["hr2"]), "unset": NO_PYTHONPATH},
         {"cmd": [str(p["sm_python"]), "-u", str(TOOLS / "f26_to50hz.py"), "--hr2", str(p["hr2"]),
-                 "--umr", str(run_dir / "umr"), "--seeds", str(run_dir / "seeds"), "--out-dir", str(npz_dir),
+                 "--source", method, "--umr", str(run_dir / "umr"), "--seeds", str(run_dir / "seeds"),
+                 "--work-dir", str(run_dir / "soma30"), "--out-dir", str(npz_dir),
                  "--csv-dir", str(csv_dir), "--clips-json", pairs],
          "unset": NO_PYTHONPATH},
     ]

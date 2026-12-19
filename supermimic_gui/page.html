@@ -160,10 +160,13 @@ body.f26 .g1only,body:not(.f26) .f26only{display:none!important}
   <div class="box"><div class="kv" id="rdetail"><span>파일</span><b>–</b></div></div>
   <div class="h"><span>리타게팅 설정</span></div>
   <div class="box f26only">
+   <label class="field"><span>방법</span><select id="rmethod"><option value="soma">SOMA만 (v10 IK)</option><option value="umr">SOMA + UMR</option></select></label>
    <label class="field"><span>장치</span><select id="rdev"><option value="cuda">GPU (cuda)</option><option value="cpu">CPU</option></select></label>
-   <label class="field"><span>동시 UMR 작업</span><input id="rjobs" type="number" min="1" max="16" value="3"></label>
+   <label class="field"><span>동시 작업 수</span><input id="rjobs" type="number" min="1" max="16" value="3"></label>
    <label class="chk"><input type="checkbox" id="rprev2" checked> 끝나면 첫 3개 미리보기 영상 렌더</label>
-   <div class="note">HR2 <code>planner-v10/retarget.py</code>(SOMA v10 IK 초기값 + UMR)로 SOMA 스켈레톤 BVH(Kimodo 출력)를 F26 26관절로 옮기고,
+   <div class="note">HR2 <code>planner-v10/retarget.py</code>로 SOMA 스켈레톤 BVH(Kimodo 출력)를 F26 26관절로 옮깁니다.
+    <b>SOMA만</b>: v10 IK 결과(30 Hz)를 그대로 씁니다 (UMR 불필요, 빠름, 충돌 검증 없음). <b>SOMA + UMR</b>: 그 결과를 UMR로 다듬습니다.
+    그다음
     <code>prepare_motions.convert</code>로 50 Hz + <code>velocity_command</code> 라벨 npz를 만듭니다.
     결과: <code>Data/robot_data/humanoid_v10_f26/npz</code>, 중간 산출물: <code>runs/f26_retarget/&lt;시각&gt;/</code>. 경로는 <code>f26_settings.json</code>으로 바꿉니다.</div>
   </div>
@@ -382,7 +385,7 @@ function drawSeries(c,series){const g=c.getContext('2d'),dpr=devicePixelRatio||1
     lg.append(el('span',{textContent:`root z ${zl.toFixed(2)}–${zh.toFixed(2)} m`,style:'--c:#fff'}))}
   g.fillStyle='#8793a6';g.font=`${10*dpr}px system-ui`;g.fillText(`${hi.toFixed(0)}°`,4*dpr,P+10*dpr);g.fillText(`${lo.toFixed(0)}°`,4*dpr,H-P-2*dpr)}
 function selectedBvh(){const s=[...S.bsel];return s.length?s:S.bcur?[S.bcur]:[]}
-const rparams=()=>({robot:S.robot,batch_size:+$('rbatch').value,input_fps:+$('rinfps').value,output_fps:+$('routfps').value,device:$('rdev').value,jobs:+$('rjobs').value});
+const rparams=()=>({robot:S.robot,batch_size:+$('rbatch').value,input_fps:+$('rinfps').value,output_fps:+$('routfps').value,device:$('rdev').value,jobs:+$('rjobs').value,method:$('rmethod').value});
 $('rrun').onclick=async()=>{const rels=selectedBvh();if(!rels.length)return toast('리타게팅할 BVH를 고르세요','err');
   try{await api('/api/retarget',{...rparams(),rels,previews:(isF26()?$('rprev2'):$('rprev')).checked?3:0});$('rlog').textContent='';S.jobs.retarget.since=0;toast(`${rels.length}개 리타게팅 시작`)}catch(e){toast(e.message,'err')}};
 $('rconvert').onclick=async()=>{const rels=selectedBvh().filter(r=>(S.bvh.find(b=>b.rel===r)||{}).csv);

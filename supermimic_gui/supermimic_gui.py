@@ -596,7 +596,7 @@ def act_retarget_f26(robot, rels, req):
     if run_dir.exists():
         raise ValueError("A retarget run was started this second. Try again.")
     steps = F26.retarget_steps(rels, HUMAN_DIR, run_dir, csv_dir, npz_dir, jobs=int(req.get("jobs", 3)),
-                               device=req.get("device", "cuda"))
+                               device=req.get("device", "cuda"), method=req.get("method", "soma"))
     for s in steps:
         s.setdefault("env", gpu_env())
     for r in rels[: max(0, int(req.get("previews", 0)))]:
